@@ -10,7 +10,8 @@ import { vuePhoto, apresRenduPhoto, fermerPhoto } from './vue-photo.js';
 import { vueRecettes } from './vue-recettes.js';
 import { vueCuisine, dessinerMinuteurs, veille } from './vue-cuisine.js';
 import { vueProfil, brancherProfil, appliquerApparence, sauvegardeConseillee } from './vue-profil.js';
-import { SLOTS, checkModelsStatus, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, runSequentialCheck, ecouterProgressionInstallation } from './ia-adaptateur.js';
+import { SLOTS, checkModelsStatus, installerModele, importerModeleDisponible, importerModeleDepuisFichiers,
+  runSequentialCheck, annulerTestModele, ecouterProgressionInstallation, ecouterProgressionTest } from './ia-adaptateur.js';
 
 const ICONES = {
   inventaire: '<path d="M4 7l8-4 8 4v10l-8 4-8-4z"/><path d="M4 7l8 4 8-4M12 11v10"/>',
@@ -112,6 +113,7 @@ function vueOnboarding(status, error = '') {
     }).join('')}
     <p class="aide">Pour l’analyse photo, les deux modèles sont requis : MiniCPM-V lit l’image et Gemma structure les produits. Les autres fonctions restent disponibles sans IA. Chaque modèle est testé séparément ; ils ne sont jamais chargés ensemble.</p>
     ${S.iaInstallationEnCours ? `<div class="progression-ia" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span>${esc(S.iaProgressionInstallation)} · ${S.iaTempsEcoule}s écoulées</span></div>` : `<p class="meta" aria-live="polite">${esc(S.iaProgressionInstallation)}</p>`}
+    ${/Test natif|Étape (?:vérification|chargement|génération|test vision)|Annulation native/.test(S.iaProgressionInstallation) ? '<button class="btn" data-act="onb-ia-annuler-test">Annuler le test natif</button>' : ''}
     <div class="actions-bas">
       <button class="btn primaire grand" data-act="onb-ia-installer-selection" ${selection.length && !S.iaInstallationEnCours ? '' : 'disabled'}>Installer et tester la sélection (${selection.length})</button>
       <button class="btn grand" data-act="onb-ia-terminer" ${selectionPrete && !S.iaInstallationEnCours ? '' : 'disabled'}>Continuer vers Cuisine Magique</button>
@@ -155,6 +157,32 @@ function suivreProgressionInstallationIA() {
   });
 }
 
+async function testerModeleAvecProgression(slot, info) {
+  const listener = await ecouterProgressionTest((update) => {
+    if (update.slot !== info.id) return;
+    const labels = { files: 'vérification des fichiers', engine: 'chargement du moteur', text: 'génération textuelle', vision: 'test vision multimodale' };
+    S.iaProgressionInstallation = update.state === 'running'
+      ? `Étape ${labels[update.stage] ?? update.stage} · ${info.nom}…`
+      : `Étape ${labels[update.stage] ?? update.stage} ${{ passed: 'réussie', skipped: 'ignorée', failed: 'échouée' }[update.state] ?? update.state} · ${info.nom}${update.detail ? ` : ${update.detail}` : ''}`;
+    dessiner();
+  });
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    S.iaProgressionInstallation = `Annulation native demandée pour ${info.nom} après 10 minutes…`;
+    dessiner();
+    annulerTestModele().catch((error) => console.error('Échec de la demande d’annulation du test :', error));
+  }, 10 * 60 * 1000);
+  try {
+    const result = await runSequentialCheck(slot);
+    if (timedOut) throw new Error(`Le test natif de ${info.nom} a dépassé 10 minutes et son annulation a été demandée.`);
+    return result;
+  } finally {
+    clearTimeout(timeout);
+    await listener?.remove?.();
+  }
+}
+
 ACTIONS['onb-ia-mode'] = (el) => {
   S.iaModeInstallation = el.dataset.mode === 'libre' ? 'libre' : 'recommandee';
   dessiner();
@@ -190,13 +218,7 @@ ACTIONS['onb-ia-installer-selection'] = async (el) => {
       if (!modelStatus?.ready) {
         S.iaProgressionInstallation = `Test natif de ${info.nom}…`;
         await dessiner();
-        let timeoutTest;
-        await Promise.race([
-          runSequentialCheck(slot),
-          new Promise((_, rejeter) => {
-            timeoutTest = setTimeout(() => rejeter(new Error(`Le test natif de ${info.nom} ne répond toujours pas après 120 secondes. L’application reste utilisable : passez cette étape ou ouvrez Profil pour désinstaller/retester plus tard.`)), 120000);
-          }),
-        ]).finally(() => clearTimeout(timeoutTest));
+        await testerModeleAvecProgression(slot, info);
       }
       status = await checkModelsStatus();
     }
@@ -217,10 +239,15 @@ ACTIONS['onb-ia-importer'] = async (el) => {
   try {
     const result = await importerModeleDepuisFichiers(el.dataset.slot);
     if (result?.cancelled) return;
-    await runSequentialCheck(el.dataset.slot);
+    await testerModeleAvecProgression(el.dataset.slot, SLOTS[el.dataset.slot]);
     toast('Les fichiers ont été importés et testés.');
     await dessiner();
   } finally { el.disabled = false; }
+};
+ACTIONS['onb-ia-annuler-test'] = async () => {
+  S.iaProgressionInstallation = 'Annulation native demandée…';
+  await dessiner();
+  await annulerTestModele();
 };
 ACTIONS['onb-ia-terminer'] = async () => {
   const status = await checkModelsStatus();

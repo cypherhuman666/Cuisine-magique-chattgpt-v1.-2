@@ -275,6 +275,40 @@ test('installation native : état persistant, téléchargement des paires et sup
   }
 });
 
+test('annulation IA native : le signal interrompt le plugin et libère le slot', async () => {
+  const { definirRuntimeLocal, analyserInventaireLocal } = await import('../js/ia-adaptateur.js?native-abort-test');
+  const calls = [];
+  let rejectVision;
+  const plugin = {
+    async load() { calls.push('load'); },
+    async unload() { calls.push('unload'); },
+    async cancelOperation() {
+      calls.push('cancel');
+      rejectVision?.(new Error('Opération native annulée.'));
+    },
+    runVision() {
+      calls.push('vision');
+      return new Promise((_, reject) => { rejectVision = reject; });
+    },
+  };
+  const precedent = globalThis.Capacitor;
+  globalThis.Capacitor = { isNativePlatform: () => true, registerPlugin: () => plugin };
+  definirRuntimeLocal(null);
+  const controller = new AbortController();
+  try {
+    const operation = analyserInventaireLocal({
+      images: [new Blob(['test'])], emplacementId: 'zone-test', stock: [], ingredients: [], signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(), 0);
+    await assert.rejects(operation, /annulée/);
+    assert.deepEqual(calls, ['load', 'vision', 'cancel', 'unload']);
+  } finally {
+    definirRuntimeLocal(null);
+    if (precedent === undefined) delete globalThis.Capacitor;
+    else globalThis.Capacitor = precedent;
+  }
+});
+
 test('préparation Android : enregistre le plugin de modèles de façon idempotente', () => {
   const temporaire = mkdtempSync(join(tmpdir(), 'cuisine-magique-android-'));
   const androidRoot = join(temporaire, 'android');

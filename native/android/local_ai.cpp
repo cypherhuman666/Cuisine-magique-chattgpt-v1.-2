@@ -1,6 +1,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <memory>
 #include <mutex>
@@ -9,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include <android/log.h>
 #include "chat.h"
 #include "llama.h"
 #include "mtmd-helper.h"
@@ -19,13 +21,35 @@ namespace {
 constexpr int32_t kContextSize = 4096;
 constexpr int32_t kBatchSize = 512;
 constexpr int32_t kMaxGenerationTokens = 1024;
+constexpr const char * kLogTag = "CuisineMagiqueAI";
 
 std::mutex g_mutex;
 std::once_flag g_backend_once;
+std::atomic<bool> g_cancel_requested{false};
+std::atomic<uint64_t> g_eval_nodes{0};
 llama_model * g_model = nullptr;
 llama_context * g_context = nullptr;
 mtmd_context * g_vision = nullptr;
 common_chat_templates_ptr g_templates;
+
+void throw_if_cancelled() {
+    if (g_cancel_requested.load(std::memory_order_relaxed)) {
+        throw std::runtime_error("Opération native annulée à la demande de l’application.");
+    }
+}
+
+bool continue_loading(float, void * user_data) {
+    const auto * cancelled = static_cast<const std::atomic<bool> *>(user_data);
+    return !cancelled->load(std::memory_order_relaxed);
+}
+
+bool continue_evaluation(struct ggml_tensor *, bool ask, void *) {
+    if (ask) {
+        return g_cancel_requested.load(std::memory_order_relaxed)
+            || g_eval_nodes.fetch_add(1, std::memory_order_relaxed) % 64 == 0;
+    }
+    return !g_cancel_requested.load(std::memory_order_relaxed);
+}
 
 std::string from_java(JNIEnv * env, jstring value) {
     if (value == nullptr) return {};
@@ -80,6 +104,7 @@ std::vector<llama_token> tokenize(const std::string & prompt) {
 
 void decode_tokens(const std::vector<llama_token> & tokens, llama_pos start_pos) {
     for (size_t offset = 0; offset < tokens.size(); offset += kBatchSize) {
+        throw_if_cancelled();
         const int32_t count = static_cast<int32_t>(std::min<size_t>(kBatchSize, tokens.size() - offset));
         llama_batch batch = llama_batch_init(count, 0, 1);
         batch.n_tokens = count;
@@ -118,14 +143,17 @@ std::string generate(llama_pos n_past, int32_t max_tokens) {
     }
 
     llama_sampler_chain_params params = llama_sampler_chain_default_params();
-    llama_sampler * sampler = llama_sampler_chain_init(params);
-    llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.15f));
-    llama_sampler_chain_add(sampler, llama_sampler_init_dist(42));
+    std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)> sampler(
+        llama_sampler_chain_init(params), llama_sampler_free);
+    if (sampler == nullptr) throw std::runtime_error("Initialisation de l’échantillonneur impossible.");
+    llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(0.15f));
+    llama_sampler_chain_add(sampler.get(), llama_sampler_init_dist(42));
 
     std::string output;
     output.reserve(static_cast<size_t>(limit) * 8);
     for (int32_t i = 0; i < limit; ++i) {
-        const llama_token token = llama_sampler_sample(sampler, g_context, -1);
+        throw_if_cancelled();
+        const llama_token token = llama_sampler_sample(sampler.get(), g_context, -1);
         if (llama_vocab_is_eog(vocab, token)) break;
         char piece[256];
         int32_t size = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
@@ -133,7 +161,6 @@ std::string generate(llama_pos n_past, int32_t max_tokens) {
             std::vector<char> larger(static_cast<size_t>(-size));
             size = llama_token_to_piece(vocab, token, larger.data(), static_cast<int32_t>(larger.size()), 0, false);
             if (size < 0) {
-                llama_sampler_free(sampler);
                 throw std::runtime_error("Conversion du token généré impossible.");
             }
             output.append(larger.data(), static_cast<size_t>(size));
@@ -141,17 +168,16 @@ std::string generate(llama_pos n_past, int32_t max_tokens) {
             output.append(piece, static_cast<size_t>(size));
         }
         if (output.size() > 128 * 1024) {
-            llama_sampler_free(sampler);
             throw std::runtime_error("La réponse du modèle dépasse la limite autorisée.");
         }
         decode_token(token, n_past++);
     }
-    llama_sampler_free(sampler);
     if (output.empty()) throw std::runtime_error("Le modèle n’a généré aucune réponse.");
     return output;
 }
 
 std::string infer_text(const std::string & content, int32_t max_tokens) {
+    throw_if_cancelled();
     if (g_model == nullptr || g_context == nullptr) throw std::runtime_error("Aucun modèle n’est chargé.");
     llama_memory_clear(llama_get_memory(g_context), true);
     const std::vector<llama_token> tokens = tokenize(format_prompt(content));
@@ -163,6 +189,7 @@ std::string infer_text(const std::string & content, int32_t max_tokens) {
 }
 
 std::string infer_vision(const std::string & content, const unsigned char * image, size_t image_size, int32_t max_tokens) {
+    throw_if_cancelled();
     if (g_model == nullptr || g_context == nullptr || g_vision == nullptr) {
         throw std::runtime_error("Le modèle chargé ne possède pas de projecteur d’image.");
     }
@@ -187,6 +214,7 @@ std::string infer_vision(const std::string & content, const unsigned char * imag
     const int32_t tokenized = mtmd_tokenize(g_vision, chunks.get(), &text, bitmaps, 1);
     if (tokenized != 0) throw std::runtime_error("Préparation du prompt image impossible.");
 
+    throw_if_cancelled();
     llama_memory_clear(llama_get_memory(g_context), true);
     llama_pos n_past = 0;
     const int32_t evaluated = mtmd_helper_eval_chunks(g_vision, g_context, chunks.get(), 0, 0,
@@ -212,9 +240,13 @@ Java_fr_cuisinemagique_app_nativeai_NativeLlama_load(
         if (model_file.empty()) throw std::runtime_error("Chemin GGUF du modèle absent.");
         free_runtime();
         std::call_once(g_backend_once, [] { llama_backend_init(); });
+        g_eval_nodes.store(0, std::memory_order_relaxed);
         llama_model_params model_params = llama_model_default_params();
         model_params.n_gpu_layers = 0;
+        model_params.progress_callback = continue_loading;
+        model_params.progress_callback_user_data = &g_cancel_requested;
         g_model = llama_model_load_from_file(model_file.c_str(), model_params);
+        throw_if_cancelled();
         if (g_model == nullptr) throw std::runtime_error("llama.cpp n’a pas pu charger le GGUF.");
 
         const unsigned int cpu_count = std::max(2u, std::thread::hardware_concurrency());
@@ -226,7 +258,12 @@ Java_fr_cuisinemagique_app_nativeai_NativeLlama_load(
         context_params.n_threads = threads;
         context_params.n_threads_batch = threads;
         g_context = llama_init_from_model(g_model, context_params);
+        throw_if_cancelled();
         if (g_context == nullptr) throw std::runtime_error("Création du contexte GGUF impossible.");
+        const int32_t trained_context = llama_model_n_ctx_train(g_model);
+        if (llama_n_ctx(g_context) < 1024 || (trained_context > 0 && llama_n_ctx(g_context) > trained_context)) {
+            throw std::runtime_error("La fenêtre de contexte configurée est incompatible avec le GGUF.");
+        }
 
         g_templates = common_chat_templates_init(g_model, "");
         if (g_templates == nullptr) throw std::runtime_error("Template conversationnel du modèle absent.");
@@ -239,16 +276,32 @@ Java_fr_cuisinemagique_app_nativeai_NativeLlama_load(
             vision_params.image_min_tokens = 64;
             vision_params.image_max_tokens = 768;
             vision_params.warmup = false;
+            vision_params.cb_eval = continue_evaluation;
+            vision_params.cb_eval_user_data = nullptr;
+            vision_params.progress_callback = continue_loading;
+            vision_params.progress_callback_user_data = &g_cancel_requested;
             g_vision = mtmd_init_from_file(projector_file.c_str(), g_model, vision_params);
+            throw_if_cancelled();
             if (g_vision == nullptr || !mtmd_support_vision(g_vision)) {
                 throw std::runtime_error("Le projecteur GGUF n’est pas compatible avec le modèle.");
             }
         }
         return env->NewStringUTF("");
     } catch (const std::exception & error) {
+        __android_log_print(ANDROID_LOG_ERROR, kLogTag, "Chargement natif échoué: %s", error.what());
         free_runtime();
         return env->NewStringUTF(error.what());
     }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_fr_cuisinemagique_app_nativeai_NativeLlama_resetCancellation(JNIEnv *, jclass) {
+    g_cancel_requested.store(false, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_fr_cuisinemagique_app_nativeai_NativeLlama_cancel(JNIEnv *, jclass) {
+    g_cancel_requested.store(true, std::memory_order_relaxed);
 }
 
 extern "C" JNIEXPORT void JNICALL

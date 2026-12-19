@@ -27,12 +27,14 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "ModelManager")
 public class ModelManagerPlugin extends Plugin {
     static final ExecutorService EXECUTOR = LocalModelInferencePlugin.EXECUTOR;
     private static final long RESERVE_BYTES = 64L * 1024L * 1024L;
+    private static final AtomicBoolean CHECK_REQUESTED = new AtomicBoolean();
     private static final String VISION_ID = "minicpm-v-4.7-1b";
     private static final String ANALYSIS_ID = "gemma-4-e4b";
 
@@ -240,23 +242,54 @@ public class ModelManagerPlugin extends Plugin {
             call.reject("Slot IA inconnu.");
             return;
         }
+        if (!CHECK_REQUESTED.compareAndSet(false, true)) {
+            call.reject("Un test séquentiel est déjà en cours.");
+            return;
+        }
+        LocalModelInferencePlugin.prepareCheck();
         EXECUTOR.execute(() -> {
             try {
                 JSObject status = statusFor(model);
                 if (!status.getBoolean("installed", false)) throw new IOException("Importez ou installez les deux GGUF vérifiés avant le test.");
                 File modelFile = new File(status.getString("modelPath"));
                 File projectorFile = new File(status.getString("projectorPath"));
-                LocalModelInferencePlugin.runCheck(getContext(), model.id, modelFile, projectorFile);
+                JSONObject manifest = readManifest(model);
+                JSObject diagnostics = LocalModelInferencePlugin.runCheck(getContext(), model.id, modelFile, projectorFile,
+                    manifest.optString("modelSha256", ""), manifest.optString("projectorSha256", ""),
+                    (stage, state, detail) -> {
+                        JSObject update = new JSObject();
+                        update.put("slot", model.id);
+                        update.put("stage", stage);
+                        update.put("state", state);
+                        update.put("detail", detail);
+                        notifyListeners("checkProgress", update);
+                    });
+                manifest.put("modelSha256", diagnostics.getString("modelSha256"));
+                manifest.put("projectorSha256", diagnostics.getString("projectorSha256"));
+                writeManifest(model, manifest);
                 String fingerprint = fingerprint(modelFile, projectorFile);
                 getContext().getSharedPreferences("model-manager", Context.MODE_PRIVATE)
-                    .edit().putString("tested:" + model.id, fingerprint).apply();
+                    .edit().putString("tested:" + model.id, fingerprint)
+                    .remove("test-error:" + model.id).apply();
                 JSObject result = statusFor(model);
                 result.put("tested", true);
+                result.put("diagnostics", diagnostics);
                 call.resolve(result);
             } catch (Exception e) {
-                call.reject("Test séquentiel " + model.id + " échoué : " + e.getMessage(), e);
+                String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                getContext().getSharedPreferences("model-manager", Context.MODE_PRIVATE)
+                    .edit().putString("test-error:" + model.id, detail).apply();
+                call.reject("Test séquentiel " + model.id + " échoué : " + detail, e);
+            } finally {
+                CHECK_REQUESTED.set(false);
             }
         });
+    }
+
+    @PluginMethod
+    public void cancelSequentialCheck(PluginCall call) {
+        LocalModelInferencePlugin.cancelCheck();
+        call.resolve(new JSObject());
     }
 
     private ModelFiles findModel(String slot) {
@@ -319,6 +352,8 @@ public class ModelManagerPlugin extends Plugin {
         result.put("installed", installed);
         result.put("tested", installed && currentFingerprint.equals(testedFingerprint));
         result.put("ready", installed && currentFingerprint.equals(testedFingerprint));
+        result.put("testError", getContext().getSharedPreferences("model-manager", Context.MODE_PRIVATE)
+            .getString("test-error:" + model.id, ""));
         result.put("modelPath", installed ? modelFile.getAbsolutePath() : "");
         result.put("projectorPath", installed ? projectorFile.getAbsolutePath() : "");
         result.put("modelBytes", installed ? modelFile.length() : 0L);
@@ -365,7 +400,29 @@ public class ModelManagerPlugin extends Plugin {
     }
 
     private static String fingerprint(File model, File projector) {
-        return model.length() + ":" + model.lastModified() + ":" + projector.length() + ":" + projector.lastModified();
+        return "staged-test-v2:" + model.length() + ":" + model.lastModified()
+            + ":" + projector.length() + ":" + projector.lastModified();
+    }
+
+    private JSONObject readManifest(ModelFiles model) throws IOException {
+        File file = new File(modelDirectory(model), "manifest.json");
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] bytes = new byte[(int) Math.min(file.length(), 8192L)];
+            int count = input.read(bytes);
+            return new JSONObject(new String(bytes, 0, Math.max(count, 0), "UTF-8"));
+        } catch (Exception e) {
+            throw new IOException("Lecture du manifeste du modèle impossible.", e);
+        }
+    }
+
+    private void writeManifest(ModelFiles model, JSONObject manifest) throws IOException {
+        File directory = modelDirectory(model);
+        File partial = new File(directory, "manifest.json.part");
+        try (FileOutputStream output = new FileOutputStream(partial)) {
+            output.write(manifest.toString().getBytes("UTF-8"));
+            output.getFD().sync();
+        }
+        atomicReplace(partial, new File(directory, "manifest.json"));
     }
 
     private static void verifyGguf(File file) throws IOException {

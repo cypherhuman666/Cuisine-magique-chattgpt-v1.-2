@@ -47,6 +47,7 @@ function runtimeAndroid() {
       async load(id) { return plugin.load({ id }); },
       async activate(id) { return plugin.load({ id }); },
       async unload(id) { return plugin.unload({ id }); },
+      async cancelOperation() { return plugin.cancelOperation(); },
       async isActive(id) { return (await plugin.status({ id })).active; },
       async runVision(input) {
         const articles = [];
@@ -59,7 +60,10 @@ function runtimeAndroid() {
             'confiance_pm est un entier de 0 à 1000. Ne devine jamais les quantités ni dates illisibles.',
             'Image : <__media__>',
           ].join('\n');
-          const result = await plugin.runVision({ prompt, image: await imageBase64(image) });
+          const encodedImage = await imageBase64(image);
+          verifierAnnulation(input.signal);
+          const result = await operationAvecAnnulation(
+            plugin.runVision({ prompt, image: encodedImage }), plugin, input.signal);
           verifierAnnulation(input.signal);
           const parsed = lireJsonModele(result?.text);
           const list = Array.isArray(parsed) ? parsed : parsed?.articles;
@@ -83,7 +87,7 @@ function runtimeAndroid() {
           `Données locales : ${donnees}`,
         ].join('\n');
         if (prompt.length > 12000) throw new Error('Le stock et les observations sont trop volumineux pour être analysés en une fois.');
-        const result = await plugin.runAnalysis({ prompt });
+        const result = await operationAvecAnnulation(plugin.runAnalysis({ prompt }), plugin, input.signal);
         verifierAnnulation(input.signal);
         return lireJsonModele(result?.text);
       },
@@ -94,6 +98,19 @@ function runtimeAndroid() {
 
 function verifierAnnulation(signal) {
   if (signal?.aborted) throw new DOMException('Analyse annulée', 'AbortError');
+}
+
+function operationAvecAnnulation(operation, plugin, signal) {
+  if (!signal) return operation;
+  const annuler = () => {
+    plugin.cancelOperation().catch((error) => console.error('Échec de l’annulation native :', error));
+  };
+  if (signal.aborted) {
+    annuler();
+    return Promise.reject(new DOMException('Analyse annulée', 'AbortError'));
+  }
+  signal.addEventListener('abort', annuler, { once: true });
+  return operation.finally(() => signal.removeEventListener('abort', annuler));
 }
 
 async function imageBase64(image) {
@@ -213,6 +230,15 @@ export async function runSequentialCheck(slot) {
   const manager = gestionnaireModeles();
   if (!manager?.runSequentialCheck) throw new Error('Le test natif des modèles est disponible uniquement dans l’application Android mise à jour.');
   return manager.runSequentialCheck({ slot: modeleConfigure(slot) });
+}
+export async function annulerTestModele() {
+  const manager = gestionnaireModeles();
+  if (!manager?.cancelSequentialCheck) throw new Error('L’annulation du test natif est indisponible dans cette version Android.');
+  return manager.cancelSequentialCheck();
+}
+export async function ecouterProgressionTest(callback) {
+  const manager = gestionnaireModeles();
+  return manager?.addListener ? manager.addListener('checkProgress', callback) : null;
 }
 export async function activerModele(slot) {
   if (!SLOTS[slot]) throw new Error('Slot IA invalide.');

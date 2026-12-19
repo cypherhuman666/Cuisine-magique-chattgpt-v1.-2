@@ -44,6 +44,15 @@ jobs:
         run: ./gradlew assembleDebug --no-daemon --stacktrace
         working-directory: android
 
+      - name: Verify installable APK
+        run: |
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -q '^package:'
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          unzip -Z1 "$apk" | grep -q '^lib/arm64-v8a/libcuisine_ai.so$'
+          sha256sum "$apk"
+
       - uses: actions/upload-artifact@v4
         with:
           name: cuisine-magique-debug-apk
