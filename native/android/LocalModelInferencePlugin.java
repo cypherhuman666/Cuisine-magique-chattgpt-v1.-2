@@ -114,51 +114,47 @@ public class LocalModelInferencePlugin extends Plugin {
         });
     }
 
+    static void runCheck(Context context, String id, File model, File projector) throws IOException {
+        activeId = null;
+        NativeLlama.unload();
+        ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (manager == null) throw new IOException("Impossible de vérifier la mémoire disponible de l’appareil.");
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(memory);
+        if (memory.availMem < model.length() + projector.length() + EXTRA_RAM_BYTES) {
+            throw new IOException("Mémoire vive insuffisante pour exécuter ce modèle sur cet appareil.");
+        }
+        String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath());
+        if (error != null && !error.isEmpty()) throw new IOException(error);
+        activeId = id;
+        try {
+            String result;
+            if (VISION_ID.equals(id)) {
+                Bitmap bitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888);
+                Canvas canvas = new Canvas(bitmap);
+                canvas.drawColor(Color.WHITE);
+                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)) {
+                    throw new IOException("Création de l’image de test impossible.");
+                }
+                bitmap.recycle();
+                result = NativeLlama.generateVision("Décris brièvement cette image de test. Image : <__media__>", bytes.toByteArray(), 16);
+            } else {
+                result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
+            }
+            if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
+        } finally {
+            NativeLlama.unload();
+            activeId = null;
+        }
+    }
+
     @PluginMethod
     public void runAnalysis(PluginCall call) {
         String prompt = call.getString("prompt");
         if (activeId == null) {
             call.reject("Chargez un modèle GGUF avant l’analyse.");
             return;
-        }
-
-        static void runCheck(Context context, String id, File model, File projector) throws IOException {
-            activeId = null;
-            NativeLlama.unload();
-            ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-            if (manager == null) throw new IOException("Impossible de vérifier la mémoire disponible de l’appareil.");
-            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
-            manager.getMemoryInfo(memory);
-            if (memory.availMem < model.length() + projector.length() + EXTRA_RAM_BYTES) {
-                throw new IOException("Mémoire vive insuffisante pour exécuter ce modèle sur cet appareil.");
-            }
-            String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath());
-            if (error != null && !error.isEmpty()) throw new IOException(error);
-            activeId = id;
-            try {
-                String result;
-                if (VISION_ID.equals(id)) {
-                    Bitmap bitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888);
-                    Canvas canvas = new Canvas(bitmap);
-                    canvas.drawColor(Color.WHITE);
-                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)) {
-                        throw new IOException("Création de l’image de test impossible.");
-                    }
-                    bitmap.recycle();
-                    result = NativeLlama.generateVision("Décris brièvement cette image de test. Image : <__media__>", bytes.toByteArray(), 16);
-                } else {
-                    result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
-                }
-                if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
-            } finally {
-                NativeLlama.unload();
-                activeId = null;
-            }
-        }
-
-        static void clearActiveModel() {
-            activeId = null;
         }
         if (prompt == null || prompt.length() > 64000) {
             call.reject("Le prompt d’analyse est absent ou trop volumineux.");
