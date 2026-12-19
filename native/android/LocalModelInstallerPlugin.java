@@ -322,24 +322,33 @@ public class LocalModelInstallerPlugin extends Plugin {
         HttpURLConnection connection = null;
         File partial = new File(destination.getParentFile(), name + ".part");
         try {
+            long partialBytes = partial.isFile() ? partial.length() : 0L;
             connection = (HttpURLConnection) new URL(source).openConnection();
             connection.setInstanceFollowRedirects(true);
             connection.setConnectTimeout(30000);
-            connection.setReadTimeout(60000);
+            connection.setReadTimeout(90000);
             connection.setRequestProperty("Accept-Encoding", "identity");
             connection.setRequestProperty("User-Agent", "CuisineMagique/1.0");
+            if (partialBytes > 0) connection.setRequestProperty("Range", "bytes=" + partialBytes + "-");
             int response = connection.getResponseCode();
+            boolean reprise = partialBytes > 0 && response == HttpURLConnection.HTTP_PARTIAL;
+            if (!reprise && partialBytes > 0 && response >= 200 && response < 300) partial.delete();
+            if (response == 416) {
+                partial.delete();
+                throw new IOException("Le fichier partiel est déjà complet ou obsolète. Recommencez l’installation.");
+            }
             if (response < 200 || response >= 300) throw new IOException("Le serveur a répondu HTTP " + response + ".");
 
-            long expected = parseLength(connection.getHeaderField("Content-Length"));
+            long contentLength = parseLength(connection.getHeaderField("Content-Length"));
+            long expected = reprise && contentLength > 0 ? partialBytes + contentLength : contentLength;
             if (expected > 0 && modelsRoot().getUsableSpace() < expected + RESERVE_BYTES) {
                 throw new IOException("Espace libre insuffisant pour télécharger " + name + ".");
             }
-            long received = 0;
-            long lastReport = 0;
+            long received = reprise ? partialBytes : 0L;
+            long lastReport = received;
             byte[] buffer = new byte[1024 * 1024];
             try (InputStream input = new BufferedInputStream(connection.getInputStream());
-                 FileOutputStream file = new FileOutputStream(partial);
+                 FileOutputStream file = new FileOutputStream(partial, reprise);
                  BufferedOutputStream output = new BufferedOutputStream(file)) {
                 int count;
                 while ((count = input.read(buffer)) != -1) {
@@ -366,7 +375,6 @@ public class LocalModelInstallerPlugin extends Plugin {
             verifyGguf(destination);
         } finally {
             if (connection != null) connection.disconnect();
-            if (partial.exists()) partial.delete();
         }
     }
 

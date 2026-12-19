@@ -317,21 +317,57 @@ test('préparation Android : enregistre le plugin de modèles de façon idempote
     assert.match(installer, /Intent\.ACTION_OPEN_DOCUMENT/);
     assert.match(installer, /Intent\.EXTRA_ALLOW_MULTIPLE, true/);
     assert.match(installer, /@ActivityCallback/);
+    assert.match(installer, /setRequestProperty\("Range", "bytes=" \+ partialBytes \+ "-"\)/);
+    assert.match(installer, /FileOutputStream\(partial, reprise\)/);
     const manager = readFileSync(join(androidRoot, 'app/src/main/java/fr/cuisinemagique/app/nativeai/ModelManagerPlugin.java'), 'utf8');
     assert.match(manager, /@CapacitorPlugin\(name = "ModelManager"\)/);
     assert.match(manager, /checkModelsStatus/);
     assert.match(manager, /importModelFromUri/);
     assert.match(manager, /downloadModel/);
+    assert.match(manager, /setRequestProperty\("Range", "bytes=" \+ partialBytes \+ "-"\)/);
+    assert.match(manager, /FileOutputStream\(partial, reprise\)/);
     assert.match(manager, /runSequentialCheck/);
+    assert.match(manager, /cancelSequentialCheck/);
+    assert.match(manager, /phaseMemoire/);
+    assert.match(manager, /chargement GGUF en mémoire/);
     assert.match(manager, /new File\(getContext\(\)\.getFilesDir\(\), "models"\)/);
     assert.match(manager, /ACTION_OPEN_DOCUMENT/);
     assert.match(manager, /\.part/);
+    const inference = readFileSync(join(androidRoot, 'app/src/main/java/fr/cuisinemagique/app/nativeai/LocalModelInferencePlugin.java'), 'utf8');
+    assert.match(inference, /AtomicBoolean cancelled/);
+    const native = readFileSync(join(androidRoot, 'app/src/main/cpp/local_ai.cpp'), 'utf8');
+    assert.match(native, /model_params\.progress_callback = continue_loading/);
+    assert.match(native, /vision_params\.progress_callback = continue_loading/);
     const cmake = readFileSync(join(androidRoot, 'app/src/main/cpp/CMakeLists.txt'), 'utf8');
     assert.match(cmake, /LLAMA_SOURCE_DIR/);
     assert.equal(readFileSync(join(androidRoot, 'app/src/main/assets/llama.cpp-LICENSE.txt'), 'utf8'), 'MIT test license\n');
   } finally {
     rmSync(temporaire, { recursive: true, force: true });
   }
+});
+
+test('test natif MiniCPM : garde le parcours vision de référence sans délai automatique', () => {
+  const inference = readFileSync(fileURLToPath(new URL('../native/android/LocalModelInferencePlugin.java', import.meta.url)), 'utf8');
+  const checkStart = inference.indexOf('static void runCheck(');
+  const checkEnd = inference.indexOf('\n    private static void ensureLoaded', checkStart);
+  assert.ok(checkStart >= 0 && checkEnd > checkStart);
+  const check = inference.slice(checkStart, checkEnd);
+  assert.match(check, /NativeLlama\.load\(model\.getAbsolutePath\(\), projector\.getAbsolutePath\(\)\)/);
+  const visionStart = check.indexOf('if (VISION_ID.equals(id))');
+  const visionEnd = check.indexOf('} else {', visionStart);
+  assert.ok(visionStart >= 0 && visionEnd > visionStart);
+  const visionCheck = check.slice(visionStart, visionEnd);
+  assert.match(visionCheck, /NativeLlama\.generateVision\([\s\S]*?bytes\.toByteArray\(\), 16\)/);
+  assert.match(visionCheck, /result == null \|\| result\.trim\(\)\.isEmpty\(\)/);
+  assert.doesNotMatch(visionCheck, /generateText|generateVisionDiagnostic|contains\(/);
+
+  const app = readFileSync(fileURLToPath(new URL('../js/app.js', import.meta.url)), 'utf8');
+  const actionStart = app.indexOf("ACTIONS['onb-ia-installer-selection']");
+  const actionEnd = app.indexOf("ACTIONS['onb-ia-importer']", actionStart);
+  assert.ok(actionStart >= 0 && actionEnd > actionStart);
+  const action = app.slice(actionStart, actionEnd);
+  assert.match(action, /await runSequentialCheck\(slot\)/);
+  assert.doesNotMatch(action, /avecDelai|120000/);
 });
 
 test('réconciliation photo : nouveau, identique ou ajustement, jamais addition implicite', () => {

@@ -27,6 +27,8 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "ModelManager")
@@ -35,6 +37,7 @@ public class ModelManagerPlugin extends Plugin {
     private static final long RESERVE_BYTES = 64L * 1024L * 1024L;
     private static final String VISION_ID = "minicpm-v-4.7-1b";
     private static final String ANALYSIS_ID = "gemma-4-e4b";
+    private final AtomicReference<AtomicBoolean> activeCheckCancellation = new AtomicReference<>();
 
     private static final class ModelFiles {
         final String id;
@@ -179,38 +182,48 @@ public class ModelManagerPlugin extends Plugin {
                 if (!destination.getParentFile().exists() && !destination.getParentFile().mkdirs()) {
                     throw new IOException("Création du dossier modèles impossible.");
                 }
+                long partialBytes = partial.isFile() ? partial.length() : 0L;
                 connection = (HttpURLConnection) new URL(source).openConnection();
                 connection.setInstanceFollowRedirects(true);
                 connection.setConnectTimeout(30000);
-                connection.setReadTimeout(60000);
+                connection.setReadTimeout(90000);
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 connection.setRequestProperty("User-Agent", "CuisineMagique/1.0");
+                if (partialBytes > 0) connection.setRequestProperty("Range", "bytes=" + partialBytes + "-");
                 int response = connection.getResponseCode();
+                boolean reprise = partialBytes > 0 && response == HttpURLConnection.HTTP_PARTIAL;
+                if (!reprise && partialBytes > 0 && response >= 200 && response < 300) partial.delete();
+                if (response == 416) {
+                    partial.delete();
+                    throw new IOException("Le fichier partiel est déjà complet ou obsolète. Recommencez l’installation.");
+                }
                 if (response < 200 || response >= 300) throw new IOException("Le serveur a répondu HTTP " + response + ".");
                 long contentLength = connection.getContentLengthLong();
-                long targetSize = expectedSize > 0 ? expectedSize : contentLength;
-                if (expectedSize > 0 && contentLength > 0 && expectedSize != contentLength) {
+                long targetSize = expectedSize > 0 ? expectedSize : (reprise && contentLength > 0 ? partialBytes + contentLength : contentLength);
+                if (expectedSize > 0 && !reprise && contentLength > 0 && expectedSize != contentLength) {
                     throw new IOException("La taille annoncée ne correspond pas à la taille attendue.");
                 }
                 if (targetSize > 0 && getContext().getFilesDir().getUsableSpace() < targetSize + RESERVE_BYTES) {
                     throw new IOException("Espace libre insuffisant pour télécharger " + destination.getName() + ".");
                 }
-                long received = 0;
+                long received = reprise ? partialBytes : 0L;
                 try (InputStream input = new BufferedInputStream(connection.getInputStream());
-                     FileOutputStream file = new FileOutputStream(partial);
+                     FileOutputStream file = new FileOutputStream(partial, reprise);
                      BufferedOutputStream output = new BufferedOutputStream(file)) {
                     byte[] buffer = new byte[1024 * 1024];
                     int count;
+                    long lastReport = received;
                     while ((count = input.read(buffer)) != -1) {
                         output.write(buffer, 0, count);
                         received += count;
-                        if (received % (4L * 1024L * 1024L) < buffer.length) {
+                        if (received - lastReport >= 4L * 1024L * 1024L || (targetSize > 0 && received == targetSize)) {
                             JSObject progress = new JSObject();
                             progress.put("slot", model.id);
                             progress.put("fileName", destination.getName());
                             progress.put("receivedBytes", received);
                             progress.put("totalBytes", targetSize);
                             notifyListeners("downloadProgress", progress);
+                            lastReport = received;
                         }
                     }
                     output.flush();
@@ -240,13 +253,36 @@ public class ModelManagerPlugin extends Plugin {
             call.reject("Slot IA inconnu.");
             return;
         }
+        AtomicBoolean cancelled = new AtomicBoolean();
+        if (!activeCheckCancellation.compareAndSet(null, cancelled)) {
+            call.reject("Un test natif est déjà en cours.");
+            return;
+        }
         EXECUTOR.execute(() -> {
             try {
+                if (cancelled.get()) throw new IOException("Test natif annulé.");
                 JSObject status = statusFor(model);
                 if (!status.getBoolean("installed", false)) throw new IOException("Importez ou installez les deux GGUF vérifiés avant le test.");
                 File modelFile = new File(status.getString("modelPath"));
                 File projectorFile = new File(status.getString("projectorPath"));
-                LocalModelInferencePlugin.runCheck(getContext(), model.id, modelFile, projectorFile);
+                JSObject phaseMemoire = new JSObject();
+                phaseMemoire.put("slot", model.id);
+                phaseMemoire.put("phase", "Test natif : vérification mémoire et fichiers…");
+                notifyListeners("downloadProgress", phaseMemoire);
+                JSObject phaseChargement = new JSObject();
+                phaseChargement.put("slot", model.id);
+                phaseChargement.put("phase", "Test natif : chargement GGUF en mémoire…");
+                notifyListeners("downloadProgress", phaseChargement);
+                LocalModelInferencePlugin.runCheck(getContext(), model.id, modelFile, projectorFile, cancelled, phase -> {
+                    JSObject progress = new JSObject();
+                    progress.put("slot", model.id);
+                    progress.put("phase", phase);
+                    notifyListeners("downloadProgress", progress);
+                });
+                JSObject phaseTerminee = new JSObject();
+                phaseTerminee.put("slot", model.id);
+                phaseTerminee.put("phase", "Test natif terminé : toutes les étapes sont vérifiées.");
+                notifyListeners("downloadProgress", phaseTerminee);
                 String fingerprint = fingerprint(modelFile, projectorFile);
                 getContext().getSharedPreferences("model-manager", Context.MODE_PRIVATE)
                     .edit().putString("tested:" + model.id, fingerprint).apply();
@@ -255,8 +291,22 @@ public class ModelManagerPlugin extends Plugin {
                 call.resolve(result);
             } catch (Exception e) {
                 call.reject("Test séquentiel " + model.id + " échoué : " + e.getMessage(), e);
+            } finally {
+                activeCheckCancellation.compareAndSet(cancelled, null);
             }
         });
+    }
+
+    @PluginMethod
+    public void cancelSequentialCheck(PluginCall call) {
+        AtomicBoolean cancellation = activeCheckCancellation.get();
+        if (cancellation != null) {
+            cancellation.set(true);
+            NativeLlama.cancelLoad();
+        }
+        JSObject result = new JSObject();
+        result.put("cancelled", cancellation != null);
+        call.resolve(result);
     }
 
     private ModelFiles findModel(String slot) {

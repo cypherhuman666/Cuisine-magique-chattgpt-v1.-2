@@ -19,6 +19,10 @@ import java.util.concurrent.Executors;
 
 @CapacitorPlugin(name = "LocalModelInference")
 public class LocalModelInferencePlugin extends Plugin {
+    interface CheckProgress {
+        void onProgress(String message);
+    }
+
     static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final String VISION_ID = "minicpm-v-4.7-1b";
     private static final long EXTRA_RAM_BYTES = 1024L * 1024L * 1024L;
@@ -57,6 +61,7 @@ public class LocalModelInferencePlugin extends Plugin {
                     throw new IOException("Mémoire vive insuffisante pour ce modèle. Choisissez un modèle plus petit ou un appareil avec davantage de RAM.");
                 }
 
+                NativeLlama.resetLoadCancellation();
                 String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath());
                 if (error != null && !error.isEmpty()) throw new IOException(error);
                 activeId = id;
@@ -114,7 +119,9 @@ public class LocalModelInferencePlugin extends Plugin {
         });
     }
 
-    static void runCheck(Context context, String id, File model, File projector) throws IOException {
+    static void runCheck(Context context, String id, File model, File projector,
+            java.util.concurrent.atomic.AtomicBoolean cancelled, CheckProgress progress) throws IOException {
+        if (cancelled.get()) throw new IOException("Test natif annulé.");
         activeId = null;
         NativeLlama.unload();
         ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
@@ -124,11 +131,15 @@ public class LocalModelInferencePlugin extends Plugin {
         if (memory.availMem < model.length() + projector.length() + EXTRA_RAM_BYTES) {
             throw new IOException("Mémoire vive insuffisante pour exécuter ce modèle sur cet appareil.");
         }
-        String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath());
-        if (error != null && !error.isEmpty()) throw new IOException(error);
+        report(progress, "Ressources disponibles : " + (memory.availMem / (1024L * 1024L)) +
+            " Mio; modèle " + (model.length() / (1024L * 1024L)) + " Mio; projecteur " +
+            (projector.length() / (1024L * 1024L)) + " Mio.");
+        NativeLlama.resetLoadCancellation();
+        checkCancelled(cancelled);
+        report(progress, "Chargement du modèle GGUF et de son projecteur…");
+        ensureLoaded(NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath()));
         activeId = id;
         try {
-            String result;
             if (VISION_ID.equals(id)) {
                 Bitmap bitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(bitmap);
@@ -138,15 +149,29 @@ public class LocalModelInferencePlugin extends Plugin {
                     throw new IOException("Création de l’image de test impossible.");
                 }
                 bitmap.recycle();
-                result = NativeLlama.generateVision("Décris brièvement cette image de test. Image : <__media__>", bytes.toByteArray(), 16);
+                String result = NativeLlama.generateVision(
+                    "Décris brièvement cette image de test. Image : <__media__>", bytes.toByteArray(), 16);
+                if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
             } else {
-                result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
+                String result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
+                if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
             }
-            if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
         } finally {
             NativeLlama.unload();
             activeId = null;
         }
+    }
+
+    private static void ensureLoaded(String error) throws IOException {
+        if (error != null && !error.isEmpty()) throw new IOException(error);
+    }
+
+    private static void checkCancelled(java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
+        if (cancelled.get()) throw new IOException("Test natif annulé.");
+    }
+
+    private static void report(CheckProgress progress, String message) {
+        if (progress != null) progress.onProgress(message);
     }
 
     @PluginMethod

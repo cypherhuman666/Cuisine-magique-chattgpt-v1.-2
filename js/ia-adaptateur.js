@@ -214,6 +214,11 @@ export async function runSequentialCheck(slot) {
   if (!manager?.runSequentialCheck) throw new Error('Le test natif des modèles est disponible uniquement dans l’application Android mise à jour.');
   return manager.runSequentialCheck({ slot: modeleConfigure(slot) });
 }
+export async function cancelSequentialCheck() {
+  const manager = gestionnaireModeles();
+  if (!manager?.cancelSequentialCheck) throw new Error('L’annulation du test natif nécessite une version Android mise à jour.');
+  return manager.cancelSequentialCheck();
+}
 export async function activerModele(slot) {
   if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
