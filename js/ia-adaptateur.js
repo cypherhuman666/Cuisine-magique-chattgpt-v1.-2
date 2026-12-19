@@ -137,9 +137,25 @@ export function importerModeleDisponible() {
   return !!(manager?.selectModelDocument && manager?.importModelFromUri) || !!installateurNatif()?.importFromFiles;
 }
 export async function checkModelsStatus() {
+  const c = globalThis.Capacitor;
+  if (!c?.isNativePlatform?.()) {
+    throw new Error('Le gestionnaire natif des modèles est indisponible hors de la coque Android Capacitor.');
+  }
+  if (!c.registerPlugin) {
+    throw new Error('Le pont Capacitor est chargé, mais registerPlugin est indisponible.');
+  }
   const manager = gestionnaireModeles();
-  if (manager?.checkModelsStatus) return manager.checkModelsStatus();
-  return null;
+  if (!manager) {
+    throw new Error('Le plugin Capacitor ModelManager n’a pas pu être créé.');
+  }
+  if (typeof manager.checkModelsStatus !== 'function') {
+    throw new Error('Le plugin Capacitor ModelManager est absent ou ne fournit pas checkModelsStatus.');
+  }
+  try {
+    return await manager.checkModelsStatus();
+  } catch (error) {
+    throw new Error(`Échec du plugin Capacitor ModelManager : ${error?.message || String(error)}`);
+  }
 }
 export const modeleConfigure = (slot) => lire(CLE + slot) || SLOTS[slot]?.id;
 export function configurerModele(slot, id) {

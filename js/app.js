@@ -254,9 +254,14 @@ async function boot() {
     D.chargerContexte();
     if (!int.ok) toast('Attention : la vérification d\'intégrité a signalé un problème. Voir Profil.', 'erreur');
     if (D.ctx.userId && globalThis.Capacitor?.isNativePlatform?.()) {
-      const modelStatus = await checkModelsStatus();
-      S.onboardingIA = !modelStatus?.ready && localStorage.getItem(CLE_IA_INSTALLATION_TERMINEE) !== '1';
-      if (modelStatus?.ready) localStorage.removeItem(CLE_IA_INSTALLATION_TERMINEE);
+      try {
+        const modelStatus = await checkModelsStatus();
+        S.onboardingIA = !modelStatus?.ready && localStorage.getItem(CLE_IA_INSTALLATION_TERMINEE) !== '1';
+        if (modelStatus?.ready) localStorage.removeItem(CLE_IA_INSTALLATION_TERMINEE);
+      } catch (error) {
+        console.error('Diagnostic du pont IA natif :', error);
+        S.onboardingIA = true;
+      }
     }
     if (D.ctx.userId) P.demanderPersistance();
     await dessiner();
