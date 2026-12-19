@@ -308,7 +308,8 @@ test('préparation Android : enregistre le plugin de modèles de façon idempote
     assert.equal((manifest.match(/android\.permission\.INTERNET/g) ?? []).length, 1);
     assert.match(gradle, /abiFilters 'arm64-v8a'/);
     assert.match(gradle, /externalNativeBuild\s*\{\s*cmake/);
-    assert.match(gradle, /LLAMA_SOURCE_DIR=/);
+    assert.match(gradle, /defaultConfig\s*\{[\s\S]*?externalNativeBuild\s*\{\s*cmake\s*\{\s*arguments "-DLLAMA_SOURCE_DIR=/);
+    assert.match(gradle, /path file\('src\/main\/cpp\/CMakeLists\.txt'\)/);
     assert.match(gradleProperties, /org\.gradle\.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m/);
     assert.match(gradleProperties, /org\.gradle\.workers\.max=2/);
     const installer = readFileSync(join(androidRoot, 'app/src/main/java/fr/cuisinemagique/app/nativeai/LocalModelInstallerPlugin.java'), 'utf8');

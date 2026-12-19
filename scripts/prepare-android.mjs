@@ -83,6 +83,7 @@ if (!manifest.includes('android.permission.INTERNET')) {
 const gradlePath = join(androidRoot, 'app', 'build.gradle');
 if (!existsSync(gradlePath)) throw new Error(`Configuration Gradle Android absente : ${gradlePath}`);
 let gradle = readFileSync(gradlePath, 'utf8');
+const llamaArgument = `arguments "-DLLAMA_SOURCE_DIR=${llamaRoot.replace(/\\/g, '/')}"`;
 if (!gradle.includes('externalNativeBuild')) {
   gradle += `
 
@@ -91,10 +92,14 @@ android {
         ndk {
             abiFilters 'arm64-v8a'
         }
+        externalNativeBuild {
+            cmake {
+                ${llamaArgument}
+            }
+        }
     }
     externalNativeBuild {
         cmake {
-                arguments "-DLLAMA_SOURCE_DIR=${llamaRoot.replace(/\\/g, '/')}"
             path file('src/main/cpp/CMakeLists.txt')
             version '3.22.1'
         }
@@ -103,8 +108,11 @@ android {
 `;
   writeFileSync(gradlePath, gradle);
 } else if (!gradle.includes('LLAMA_SOURCE_DIR')) {
-  gradle = gradle.replace(/cmake\s*\{/, `cmake {
-            arguments "-DLLAMA_SOURCE_DIR=${llamaRoot.replace(/\\/g, '/')}"`);
+  const defaultConfigCmake = /(defaultConfig\s*\{[\s\S]*?externalNativeBuild\s*\{\s*cmake\s*\{)/;
+  if (!defaultConfigCmake.test(gradle)) {
+    throw new Error(`Bloc defaultConfig.externalNativeBuild.cmake absent : ${gradlePath}`);
+  }
+  gradle = gradle.replace(defaultConfigCmake, `$1\n                ${llamaArgument}`);
   writeFileSync(gradlePath, gradle);
 }
 
