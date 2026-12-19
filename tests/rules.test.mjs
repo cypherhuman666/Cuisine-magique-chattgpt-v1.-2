@@ -1,6 +1,11 @@
 // Tests unitaires des règles déterministes (dossier §0.1 et §4.6). Lancer : npm test
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { extraireArticles, construirePrompt } from '../js/ia-photo.js';
 import { parseQuantite, versBase, depuisBase, convertirDimension, mettreALEchelle, formaterQuantite,
   canonique, contenuCanonique, checksum, trierLotsFEFO, alertesAllergenes,
@@ -210,6 +215,61 @@ test('IA locale : les deux slots sont chargés strictement en séquence et déch
   await analyserInventaireLocal({ images: [new Blob(['image'])], emplacementId: 'zone-test', stock: [], ingredients: [] });
   assert.deepEqual(repli.journal.map((x) => x[1]), [SLOTS.vision.id, SLOTS.vision.id, SLOTS.vision.id, SLOTS.vision.id]);
   definirRuntimeLocal(null);
+});
+
+test('installation native : état persistant, téléchargement des paires et suppression', async () => {
+  const { definirRuntimeLocal, configurerModele, statutModele, installerModele, desinstallerModele, SLOTS } = await import('../js/ia-adaptateur.js');
+  const appels = [];
+  let installe = false;
+  const plugin = {
+    async status({ id }) { appels.push(['status', id]); return { id, installed: installe }; },
+    async install({ id }) { appels.push(['install', id]); installe = true; return { id, installed: true }; },
+    async uninstall({ id }) { appels.push(['uninstall', id]); installe = false; return { id, installed: false }; },
+  };
+  const precedent = globalThis.Capacitor;
+  globalThis.Capacitor = { isNativePlatform: () => true, registerPlugin: () => plugin };
+  definirRuntimeLocal(null);
+  configurerModele('analyse', SLOTS.analyse.id);
+  try {
+    assert.equal((await statutModele('analyse')).installe, false);
+    await installerModele('analyse');
+    const etat = await statutModele('analyse');
+    assert.equal(etat.installe, true);
+    assert.equal(etat.inferenceDisponible, false, 'installer les fichiers ne doit pas simuler un moteur d’inférence');
+    await desinstallerModele('analyse');
+    assert.equal((await statutModele('analyse')).installe, false);
+    assert.deepEqual(appels.map(([action]) => action), ['status', 'install', 'status', 'uninstall', 'status']);
+    assert.equal(appels[0][1], SLOTS.analyse.id);
+  } finally {
+    definirRuntimeLocal(null);
+    if (precedent === undefined) delete globalThis.Capacitor;
+    else globalThis.Capacitor = precedent;
+  }
+});
+
+test('préparation Android : enregistre le plugin de modèles de façon idempotente', () => {
+  const temporaire = mkdtempSync(join(tmpdir(), 'cuisine-magique-android-'));
+  const java = join(temporaire, 'app/src/main/java/fr/cuisinemagique/app');
+  const activityPath = join(java, 'MainActivity.java');
+  const manifestPath = join(temporaire, 'app/src/main/AndroidManifest.xml');
+  const scriptPath = fileURLToPath(new URL('../scripts/prepare-android.mjs', import.meta.url));
+  mkdirSync(java, { recursive: true });
+  mkdirSync(join(temporaire, 'app/src/main'), { recursive: true });
+  writeFileSync(activityPath, 'package fr.cuisinemagique.app;\nimport com.getcapacitor.BridgeActivity;\npublic class MainActivity extends BridgeActivity {}\n');
+  writeFileSync(manifestPath, '<manifest xmlns:android="http://schemas.android.com/apk/res/android"></manifest>\n');
+
+  try {
+    execFileSync(process.execPath, [scriptPath, temporaire], { stdio: 'pipe' });
+    execFileSync(process.execPath, [scriptPath, temporaire], { stdio: 'pipe' });
+    const activity = readFileSync(activityPath, 'utf8');
+    const manifest = readFileSync(manifestPath, 'utf8');
+    assert.match(activity, /registerPlugin\(LocalModelInstallerPlugin\.class\)/);
+    assert.equal((activity.match(/LocalModelInstallerPlugin\.class/g) ?? []).length, 1);
+    assert.equal((manifest.match(/android\.permission\.INTERNET/g) ?? []).length, 1);
+    assert.equal(readFileSync(join(java, 'nativeai/LocalModelInstallerPlugin.java'), 'utf8').includes('@CapacitorPlugin(name = "LocalModelInstaller")'), true);
+  } finally {
+    rmSync(temporaire, { recursive: true, force: true });
+  }
 });
 
 test('réconciliation photo : nouveau, identique ou ajustement, jamais addition implicite', () => {

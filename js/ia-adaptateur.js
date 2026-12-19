@@ -19,32 +19,59 @@ const memoire = new Map();
 const lire = (k) => globalThis.localStorage?.getItem(k) ?? memoire.get(k) ?? null;
 const ecrire = (k, v) => { if (globalThis.localStorage) globalThis.localStorage.setItem(k, v); else memoire.set(k, v); };
 let runtime = null;
+let gestionnaireNatif = null;
 export function definirRuntimeLocal(r) { runtime = r ?? null; }
 export function runtimeLocal() { return runtime ?? globalThis.CuisineMagiqueLocalAI ?? null; }
+function installateurNatif() {
+  const c = globalThis.Capacitor;
+  if (!gestionnaireNatif && c?.isNativePlatform?.() && c.registerPlugin) {
+    gestionnaireNatif = c.registerPlugin('LocalModelInstaller');
+  }
+  return gestionnaireNatif;
+}
+export function ecouterProgressionInstallation(callback) {
+  const plugin = installateurNatif();
+  return plugin?.addListener?.('downloadProgress', callback) ?? null;
+}
 export const modeleConfigure = (slot) => lire(CLE + slot) || SLOTS[slot]?.id;
 export function configurerModele(slot, id) {
   if (!SLOTS[slot] || typeof id !== 'string' || !id.trim()) throw new Error('Configuration de modèle invalide.');
   ecrire(CLE + slot, id.trim());
 }
-export function statutModele(slot) {
+export async function statutModele(slot) {
+  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
   const id = modeleConfigure(slot);
-  return { id, installe: !!r?.isInstalled?.(id), actif: !!r?.isActive?.(id), disponible: !!r };
+  const plugin = installateurNatif();
+  const natif = !r?.isInstalled && plugin?.status ? await plugin.status({ id }) : null;
+  const installe = r?.isInstalled ? await r.isInstalled(id) : !!natif?.installed;
+  const actif = r?.isActive ? await r.isActive(id) : false;
+  const inferenceDisponible = !!(r?.load && r?.unload && r?.runVision && r?.runAnalysis);
+  return { id, installe, actif, disponible: !!r, inferenceDisponible };
 }
 export async function installerModele(slot, onProgress = () => {}) {
+  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
-  if (!r?.install) throw new Error('Le moteur local de téléchargement n’est pas encore fourni par la coque native. Aucun modèle n’a été téléchargé.');
-  return r.install(modeleConfigure(slot), onProgress);
+  const id = modeleConfigure(slot);
+  if (r?.install) return r.install(id, onProgress);
+  const plugin = installateurNatif();
+  if (!plugin?.install) throw new Error('Le téléchargement natif des modèles est disponible uniquement dans la coque Android.');
+  return plugin.install({ id });
 }
 export async function activerModele(slot) {
+  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
-  if (!r?.activate) throw new Error('L’activation explicite sera disponible avec le runtime IA de la coque native.');
+  if (!r?.activate) throw new Error('Les fichiers sont installables, mais aucun moteur natif d’inférence GGUF n’est intégré à cette version.');
   return r.activate(modeleConfigure(slot));
 }
 export async function desinstallerModele(slot) {
+  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
-  if (!r?.uninstall) throw new Error('Le moteur local de gestion des modèles n’est pas disponible.');
-  return r.uninstall(modeleConfigure(slot));
+  const id = modeleConfigure(slot);
+  if (r?.uninstall) return r.uninstall(id);
+  const plugin = installateurNatif();
+  if (!plugin?.uninstall) throw new Error('La suppression native des modèles est disponible uniquement dans la coque Android.');
+  return plugin.uninstall({ id });
 }
 function validerVision(data) {
   const liste = Array.isArray(data) ? data : data?.articles;

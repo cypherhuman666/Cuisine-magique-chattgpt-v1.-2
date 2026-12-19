@@ -32,6 +32,7 @@ jobs:
       - run: npm run vendor
       - run: npm run build
       - run: npx cap add android
+      - run: node scripts/prepare-android.mjs
       - run: npx cap sync android
       - name: Compiler l’APK de débogage
         run: ./gradlew assembleDebug
