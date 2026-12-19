@@ -71,10 +71,13 @@ export async function vueProfil() {
         <p class="meta">Modèle configuré : ${esc(modeleConfigure(slot))} · ${st.installe ? '<span class="ok">Installé</span>' : '<strong>Non installé</strong>'}</p>
         <label>Modèle<select data-ia-slot="${slot}">${Object.values(SLOTS).map((m) => `<option value="${esc(m.id)}" ${modeleConfigure(slot) === m.id ? 'selected' : ''}>${esc(m.nom)}</option>`).join('')}</select></label>
         <div class="actions-lot"><button class="btn petit primaire" data-act="pro-ia-installer" data-slot="${slot}">Télécharger / Installer</button>
+          <a class="btn petit" data-ia-download="modele" href="${esc(info.urlModele)}" target="_blank" rel="noopener noreferrer">Télécharger le modèle</a>
+          <a class="btn petit" data-ia-download="projecteur" href="${esc(info.urlProjecteur)}" target="_blank" rel="noopener noreferrer">Télécharger le projecteur</a>
+          <a class="btn petit" data-ia-fallback href="${esc(info.urlDepot)}" target="_blank" rel="noopener noreferrer">Dépôt officiel / autres versions</a>
           <button class="btn petit" data-act="pro-ia-activer" data-slot="${slot}">Activer</button>
           <button class="btn petit danger" data-act="pro-ia-desinstaller" data-slot="${slot}">Désinstaller</button></div></article>`; }).join('')}
       <button class="btn petit" data-act="pro-ia-repli">Utiliser le même modèle IA 2 pour les deux slots</button>
-      <p class="meta">Les tailles sont indicatives et dépendent de la quantification. Sur la PWA web actuelle, le runtime de modèles n'est pas embarqué : l'installation effective nécessite l'intégration native locale. Le stub sert aux tests uniquement.</p>
+      <p class="meta">Pour chaque IA, téléchargez les deux fichiers GGUF (modèle et « mmproj », le projecteur pour les images). Si un lien direct échoue, ouvrez le dépôt officiel : il propose d’autres quantifications. Le téléchargement est manuel ; l’installation et l’exécution dans l’application nécessitent un runtime natif compatible.</p>
     </div>
 
     <h2>Apparence</h2>

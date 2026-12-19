@@ -1,8 +1,18 @@
 // Orchestrateur local : les deux modèles ne sont jamais résidents simultanément.
 // Le runtime natif/WebGPU est injecté par la coque. Aucun appel réseau n'est effectué ici.
 export const SLOTS = {
-  vision: { id: 'minicpm-v-4.7-1b', nom: 'MiniCPM-V 4.7 1B', taille: 'environ 1,5 à 2,5 Go (selon quantification)', role: 'Vision / OCR brute' },
-  analyse: { id: 'gemma-4-e4b', nom: 'Gemma 4 E4B', taille: 'environ 3 à 5 Go (selon quantification)', role: 'Analyse / structuration' },
+  vision: {
+    id: 'minicpm-v-4.7-1b', nom: 'MiniCPM-V 4.7 1B', taille: 'environ 1,8 Go (GGUF Q4_K_M + projecteur)', role: 'Vision / OCR brute',
+    urlDepot: 'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf',
+    urlModele: 'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/MiniCPM-V-4_7-1B-Q4_K_M.gguf?download=true',
+    urlProjecteur: 'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true',
+  },
+  analyse: {
+    id: 'gemma-4-e4b', nom: 'Gemma 4 E4B', taille: 'environ 5,6 Go (GGUF Q4_0 + projecteur)', role: 'Analyse / structuration',
+    urlDepot: 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF',
+    urlModele: 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf?download=true',
+    urlProjecteur: 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-BF16.gguf?download=true',
+  },
 };
 const CLE = 'cm:ia-locale:';
 const memoire = new Map();
