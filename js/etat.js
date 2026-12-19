@@ -13,6 +13,7 @@ export const S = {
   iaSelectionInstallation: { vision: true, analyse: true },
   iaInstallationEnCours: false,
   iaProgressionInstallation: '',
+  iaTempsEcoule: 0,
 };
 export const ACTIONS = {};
 export const BIND = {}; // gestionnaires d'événements input : data-bind="ns.chemin"

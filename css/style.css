@@ -43,6 +43,9 @@ main { max-width: 42rem; margin: 0 auto; padding: .8rem 1rem 2rem; }
 .ecran { display: block; }
 .barre { display: flex; justify-content: space-between; align-items: center; gap: .6rem; margin-bottom: .4rem; }
 .chargement { padding: 2rem 1rem; text-align: center; color: var(--doux); }
+.progression-ia { display: flex; align-items: center; gap: .65rem; min-height: 48px; margin: .6rem 0; color: var(--doux); }
+.spinner { width: 22px; height: 22px; flex: 0 0 22px; border: 3px solid var(--bord); border-top-color: var(--accent); border-radius: 50%; animation: tourner 1s linear infinite; }
+@keyframes tourner { to { transform: rotate(360deg); } }
 
 /* boutons : cibles larges pour l'usage en cuisine */
 .btn { min-height: 48px; padding: .55rem 1rem; border-radius: var(--rayon); border: 1px solid var(--bord); background: var(--surface2); color: var(--texte); font: inherit; font-weight: 600; cursor: pointer; }

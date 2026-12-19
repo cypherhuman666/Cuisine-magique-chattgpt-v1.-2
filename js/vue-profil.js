@@ -193,7 +193,15 @@ ACTIONS['pro-ia-importer'] = async (el) => {
   } finally { el.disabled = false; }
 };
 ACTIONS['pro-ia-activer'] = async (el) => { await activerModele(el.dataset.slot); toast('Modèle activé.'); render(); };
-ACTIONS['pro-ia-desinstaller'] = async (el) => { await desinstallerModele(el.dataset.slot); toast('Modèle désinstallé.'); render(); };
+ACTIONS['pro-ia-desinstaller'] = async (el) => {
+  el.disabled = true;
+  try {
+    await desinstallerModele(el.dataset.slot);
+    toast('Modèle désinstallé.');
+  } finally {
+    render();
+  }
+};
 
 ACTIONS['pro-importer'] = () => document.getElementById('fichier-import')?.click();
 ACTIONS['pro-anonymiser'] = () => dialogue({

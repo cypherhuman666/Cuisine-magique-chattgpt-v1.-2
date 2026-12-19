@@ -24,6 +24,7 @@ const racine = document.getElementById('vue');
 const CLE_IA_INSTALLATION_TERMINEE = 'cm:ia-installation-terminee';
 let jeton = 0;
 let ecouteProgressionIA = null;
+let chronoInstallationIA = null;
 
 async function dessiner() {
   const mon = ++jeton;
@@ -39,12 +40,12 @@ async function dessiner() {
       }
       else {
         racine.innerHTML = vueOnboarding(status);
-        majNavigation(false);
+        majNavigation(true);
         return;
       }
     } catch (e) {
       racine.innerHTML = vueOnboarding(null, messageErreur(e));
-      majNavigation(false);
+      majNavigation(true);
       return;
     }
   }
@@ -110,7 +111,7 @@ function vueOnboarding(status, error = '') {
         </div></article>`;
     }).join('')}
     <p class="aide">Pour l’analyse photo, les deux modèles sont requis : MiniCPM-V lit l’image et Gemma structure les produits. Les autres fonctions restent disponibles sans IA. Chaque modèle est testé séparément ; ils ne sont jamais chargés ensemble.</p>
-    <p class="meta" aria-live="polite">${esc(S.iaProgressionInstallation)}</p>
+    ${S.iaInstallationEnCours ? `<div class="progression-ia" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span>${esc(S.iaProgressionInstallation)} · ${S.iaTempsEcoule}s écoulées</span></div>` : `<p class="meta" aria-live="polite">${esc(S.iaProgressionInstallation)}</p>`}
     <div class="actions-bas">
       <button class="btn primaire grand" data-act="onb-ia-installer-selection" ${selection.length && !S.iaInstallationEnCours ? '' : 'disabled'}>Installer et tester la sélection (${selection.length})</button>
       <button class="btn grand" data-act="onb-ia-terminer" ${selectionPrete && !S.iaInstallationEnCours ? '' : 'disabled'}>Continuer vers Cuisine Magique</button>
@@ -119,7 +120,17 @@ function vueOnboarding(status, error = '') {
   </section>`;
 }
 
-ACTIONS.onglet = (el) => { if (S.photo) fermerPhoto(); S.scan = null; S.onglet = el.dataset.k; dessiner(); window.scrollTo(0, 0); };
+ACTIONS.onglet = (el) => {
+  if (S.photo) fermerPhoto();
+  S.scan = null;
+  S.onglet = el.dataset.k;
+  if (S.onboardingIA) {
+    S.onboardingIA = false;
+    localStorage.setItem(CLE_IA_INSTALLATION_TERMINEE, '1');
+  }
+  dessiner();
+  window.scrollTo(0, 0);
+};
 ACTIONS['aller-profil'] = () => { S.onglet = 'profil'; dessiner(); };
 ACTIONS['onb-valider'] = async () => {
   const pseudo = document.getElementById('onb-pseudo').value.trim();
@@ -157,7 +168,13 @@ ACTIONS['onb-ia-installer-selection'] = async (el) => {
   if (!selection.length) return;
   el.disabled = true;
   S.iaInstallationEnCours = true;
+  S.iaTempsEcoule = 0;
   S.iaProgressionInstallation = 'Préparation du téléchargement…';
+  chronoInstallationIA = setInterval(() => {
+    S.iaTempsEcoule += 1;
+    const texte = racine.querySelector('.progression-ia span:last-child');
+    if (texte) texte.textContent = `${S.iaProgressionInstallation} · ${S.iaTempsEcoule}s écoulées`;
+  }, 1000);
   suivreProgressionInstallationIA();
   await dessiner();
   try {
@@ -173,15 +190,25 @@ ACTIONS['onb-ia-installer-selection'] = async (el) => {
       if (!modelStatus?.ready) {
         S.iaProgressionInstallation = `Test natif de ${info.nom}…`;
         await dessiner();
-        await runSequentialCheck(slot);
+        let timeoutTest;
+        await Promise.race([
+          runSequentialCheck(slot),
+          new Promise((_, rejeter) => {
+            timeoutTest = setTimeout(() => rejeter(new Error(`Le test natif de ${info.nom} ne répond toujours pas après 120 secondes. L’application reste utilisable : passez cette étape ou ouvrez Profil pour désinstaller/retester plus tard.`)), 120000);
+          }),
+        ]).finally(() => clearTimeout(timeoutTest));
       }
       status = await checkModelsStatus();
     }
     S.iaProgressionInstallation = '';
     toast('La sélection est installée et testée.');
+  } catch (e) {
+    S.iaProgressionInstallation = `Test arrêté : ${messageErreur(e)}`;
+    toast(messageErreur(e), 'erreur');
   } finally {
+    if (chronoInstallationIA) clearInterval(chronoInstallationIA);
+    chronoInstallationIA = null;
     S.iaInstallationEnCours = false;
-    S.iaProgressionInstallation = '';
     await dessiner();
   }
 };
