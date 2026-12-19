@@ -25,6 +25,7 @@ if (!activityPath) throw new Error(`MainActivity.java absent sous ${javaRoot}; e
 
 const pluginPackage = 'fr.cuisinemagique.app.nativeai';
 const pluginFiles = [
+  'ModelManagerPlugin.java',
   'LocalModelInstallerPlugin.java',
   'LocalModelInferencePlugin.java',
   'NativeLlama.java',
@@ -50,7 +51,7 @@ mkdirSync(assetsDir, { recursive: true });
 cpSync(llamaLicense, join(assetsDir, 'llama.cpp-LICENSE.txt'));
 
 let activity = readFileSync(activityPath, 'utf8');
-const pluginClasses = ['LocalModelInstallerPlugin', 'LocalModelInferencePlugin'];
+const pluginClasses = ['ModelManagerPlugin', 'LocalModelInstallerPlugin', 'LocalModelInferencePlugin'];
 for (const pluginClass of pluginClasses) {
   const importLine = `import ${pluginPackage}.${pluginClass};`;
   if (!activity.includes(importLine)) {
@@ -93,6 +94,7 @@ android {
     }
     externalNativeBuild {
         cmake {
+                arguments "-DLLAMA_SOURCE_DIR=${llamaRoot.replace(/\\/g, '/')}"
             path file('src/main/cpp/CMakeLists.txt')
             version '3.22.1'
         }
@@ -100,4 +102,23 @@ android {
 }
 `;
   writeFileSync(gradlePath, gradle);
+} else if (!gradle.includes('LLAMA_SOURCE_DIR')) {
+  gradle = gradle.replace(/cmake\s*\{/, `cmake {
+            arguments "-DLLAMA_SOURCE_DIR=${llamaRoot.replace(/\\/g, '/')}"`);
+  writeFileSync(gradlePath, gradle);
 }
+
+const gradlePropertiesPath = join(androidRoot, 'gradle.properties');
+let gradleProperties = existsSync(gradlePropertiesPath) ? readFileSync(gradlePropertiesPath, 'utf8') : '';
+const limits = {
+  'org.gradle.jvmargs': '-Xmx2g -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8',
+  'org.gradle.workers.max': '2',
+  'org.gradle.parallel': 'false',
+};
+for (const [key, value] of Object.entries(limits)) {
+  const expression = new RegExp(`^${key.replaceAll('.', '\\.')}=.*$`, 'm');
+  gradleProperties = expression.test(gradleProperties)
+    ? gradleProperties.replace(expression, `${key}=${value}`)
+    : `${gradleProperties.trimEnd()}${gradleProperties.trimEnd() ? '\n' : ''}${key}=${value}\n`;
+}
+writeFileSync(gradlePropertiesPath, gradleProperties);

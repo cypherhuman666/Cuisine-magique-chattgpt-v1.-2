@@ -20,9 +20,17 @@ const lire = (k) => globalThis.localStorage?.getItem(k) ?? memoire.get(k) ?? nul
 const ecrire = (k, v) => { if (globalThis.localStorage) globalThis.localStorage.setItem(k, v); else memoire.set(k, v); };
 let runtime = null;
 let gestionnaireNatif = null;
+let managerNatif = null;
 let moteurNatif = null;
 export function definirRuntimeLocal(r) { runtime = r ?? null; }
 export function runtimeLocal() { return runtime ?? globalThis.CuisineMagiqueLocalAI ?? runtimeAndroid(); }
+function gestionnaireModeles() {
+  const c = globalThis.Capacitor;
+  if (!managerNatif && c?.isNativePlatform?.() && c.registerPlugin) {
+    managerNatif = c.registerPlugin('ModelManager');
+  }
+  return managerNatif;
+}
 function installateurNatif() {
   const c = globalThis.Capacitor;
   if (!gestionnaireNatif && c?.isNativePlatform?.() && c.registerPlugin) {
@@ -121,8 +129,17 @@ function lireJsonModele(text) {
   }
 }
 export function ecouterProgressionInstallation(callback) {
-  const plugin = installateurNatif();
+  const plugin = gestionnaireModeles()?.addListener ? gestionnaireModeles() : installateurNatif();
   return plugin?.addListener?.('downloadProgress', callback) ?? null;
+}
+export function importerModeleDisponible() {
+  const manager = gestionnaireModeles();
+  return !!(manager?.selectModelDocument && manager?.importModelFromUri) || !!installateurNatif()?.importFromFiles;
+}
+export async function checkModelsStatus() {
+  const manager = gestionnaireModeles();
+  if (manager?.checkModelsStatus) return manager.checkModelsStatus();
+  return null;
 }
 export const modeleConfigure = (slot) => lire(CLE + slot) || SLOTS[slot]?.id;
 export function configurerModele(slot, id) {
@@ -133,21 +150,53 @@ export async function statutModele(slot) {
   if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
   const id = modeleConfigure(slot);
+  const manager = gestionnaireModeles();
+  const modelStatus = manager?.checkModelsStatus ? (await manager.checkModelsStatus())?.slots?.[id] : null;
   const plugin = installateurNatif();
-  const natif = !r?.isInstalled && plugin?.status ? await plugin.status({ id }) : null;
+  const natif = modelStatus ?? (!r?.isInstalled && plugin?.status ? await plugin.status({ id }) : null);
   const installe = r?.isInstalled ? await r.isInstalled(id) : !!natif?.installed;
   const actif = r?.isActive ? await r.isActive(id) : false;
   const inferenceDisponible = !!(r?.load && r?.activate && r?.unload && r?.runVision && r?.runAnalysis);
-  return { id, installe, actif, disponible: !!r, inferenceDisponible };
+  return { id, installe, actif, pret: !!natif?.ready, disponible: !!r, inferenceDisponible };
 }
 export async function installerModele(slot, onProgress = () => {}) {
   if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
   const id = modeleConfigure(slot);
   if (r?.install) return r.install(id, onProgress);
+  const manager = gestionnaireModeles();
+  if (manager?.downloadModel) {
+    const config = SLOTS[slot];
+    await manager.downloadModel({ slot: id, url: config.urlModele, expectedSize: 0 });
+    await manager.downloadModel({ slot: id, url: config.urlProjecteur, expectedSize: 0 });
+    return manager.checkModelsStatus();
+  }
   const plugin = installateurNatif();
   if (!plugin?.install) throw new Error('Le téléchargement natif des modèles est disponible uniquement dans la coque Android.');
   return plugin.install({ id });
+}
+export async function importerModeleDepuisFichiers(slot) {
+  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const manager = gestionnaireModeles();
+  if (manager?.selectModelDocument && manager?.importModelFromUri) {
+    const id = modeleConfigure(slot);
+    for (let index = 0; index < 2; index++) {
+      const selection = await manager.selectModelDocument({ slot: id });
+      if (selection?.cancelled) return selection;
+      if (!selection?.uri) throw new Error('Le sélecteur n’a retourné aucun fichier.');
+      await manager.importModelFromUri({ slot: id, uri: selection.uri });
+    }
+    return manager.checkModelsStatus();
+  }
+  const plugin = installateurNatif();
+  if (!plugin?.importFromFiles) throw new Error('L’import des modèles depuis les fichiers est disponible uniquement dans l’application Android.');
+  return plugin.importFromFiles({ id: modeleConfigure(slot) });
+}
+export async function runSequentialCheck(slot) {
+  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const manager = gestionnaireModeles();
+  if (!manager?.runSequentialCheck) throw new Error('Le test natif des modèles est disponible uniquement dans l’application Android mise à jour.');
+  return manager.runSequentialCheck({ slot: modeleConfigure(slot) });
 }
 export async function activerModele(slot) {
   if (!SLOTS[slot]) throw new Error('Slot IA invalide.');

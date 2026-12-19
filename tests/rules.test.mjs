@@ -218,7 +218,7 @@ test('IA locale : les deux slots sont chargés strictement en séquence et déch
 });
 
 test('installation native : état persistant, téléchargement des paires et suppression', async () => {
-  const { definirRuntimeLocal, configurerModele, statutModele, installerModele, desinstallerModele, analyserInventaireLocal, SLOTS } = await import('../js/ia-adaptateur.js');
+  const { definirRuntimeLocal, configurerModele, statutModele, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, desinstallerModele, analyserInventaireLocal, SLOTS } = await import('../js/ia-adaptateur.js');
   const appels = [];
   const appelsInference = [];
   let installe = false;
@@ -226,6 +226,7 @@ test('installation native : état persistant, téléchargement des paires et sup
   const plugin = {
     async status({ id }) { appels.push(['status', id]); return { id, installed: installe }; },
     async install({ id }) { appels.push(['install', id]); installe = true; return { id, installed: true }; },
+    async importFromFiles({ id }) { appels.push(['import', id]); installe = true; return { id, installed: true }; },
     async uninstall({ id }) { appels.push(['uninstall', id]); installe = false; return { id, installed: false }; },
   };
   const inference = {
@@ -249,6 +250,8 @@ test('installation native : état persistant, téléchargement des paires et sup
   try {
     assert.equal((await statutModele('analyse')).installe, false);
     await installerModele('analyse');
+    assert.equal(importerModeleDisponible(), true);
+    await importerModeleDepuisFichiers('analyse');
     const etat = await statutModele('analyse');
     assert.equal(etat.installe, true);
     assert.equal(etat.inferenceDisponible, true);
@@ -262,7 +265,7 @@ test('installation native : état persistant, téléchargement des paires et sup
     assert.match(appelsInference[4][1], /"Farine"/);
     await desinstallerModele('analyse');
     assert.equal((await statutModele('analyse')).installe, false);
-    assert.deepEqual(appels.map(([action]) => action), ['status', 'install', 'status', 'uninstall', 'status']);
+    assert.deepEqual(appels.map(([action]) => action), ['status', 'install', 'import', 'status', 'uninstall', 'status']);
     assert.deepEqual(appelsInference.map(([action]) => action), ['load', 'vision', 'unload', 'load', 'analysis', 'unload']);
     assert.equal(appels[0][1], SLOTS.analyse.id);
   } finally {
@@ -295,14 +298,35 @@ test('préparation Android : enregistre le plugin de modèles de façon idempote
     const activity = readFileSync(activityPath, 'utf8');
     const manifest = readFileSync(manifestPath, 'utf8');
     const gradle = readFileSync(gradlePath, 'utf8');
+    const gradleProperties = readFileSync(join(androidRoot, 'gradle.properties'), 'utf8');
     assert.match(activity, /registerPlugin\(LocalModelInstallerPlugin\.class\)/);
     assert.match(activity, /registerPlugin\(LocalModelInferencePlugin\.class\)/);
+    assert.match(activity, /registerPlugin\(ModelManagerPlugin\.class\)/);
     assert.equal((activity.match(/LocalModelInstallerPlugin\.class/g) ?? []).length, 1);
     assert.equal((activity.match(/LocalModelInferencePlugin\.class/g) ?? []).length, 1);
+    assert.equal((activity.match(/ModelManagerPlugin\.class/g) ?? []).length, 1);
     assert.equal((manifest.match(/android\.permission\.INTERNET/g) ?? []).length, 1);
     assert.match(gradle, /abiFilters 'arm64-v8a'/);
     assert.match(gradle, /externalNativeBuild\s*\{\s*cmake/);
-    assert.equal(readFileSync(join(androidRoot, 'app/src/main/java/fr/cuisinemagique/app/nativeai/LocalModelInstallerPlugin.java'), 'utf8').includes('@CapacitorPlugin(name = "LocalModelInstaller")'), true);
+    assert.match(gradle, /LLAMA_SOURCE_DIR=/);
+    assert.match(gradleProperties, /org\.gradle\.jvmargs=-Xmx2g -XX:MaxMetaspaceSize=512m/);
+    assert.match(gradleProperties, /org\.gradle\.workers\.max=2/);
+    const installer = readFileSync(join(androidRoot, 'app/src/main/java/fr/cuisinemagique/app/nativeai/LocalModelInstallerPlugin.java'), 'utf8');
+    assert.match(installer, /@CapacitorPlugin\(name = "LocalModelInstaller"\)/);
+    assert.match(installer, /Intent\.ACTION_OPEN_DOCUMENT/);
+    assert.match(installer, /Intent\.EXTRA_ALLOW_MULTIPLE, true/);
+    assert.match(installer, /@ActivityCallback/);
+    const manager = readFileSync(join(androidRoot, 'app/src/main/java/fr/cuisinemagique/app/nativeai/ModelManagerPlugin.java'), 'utf8');
+    assert.match(manager, /@CapacitorPlugin\(name = "ModelManager"\)/);
+    assert.match(manager, /checkModelsStatus/);
+    assert.match(manager, /importModelFromUri/);
+    assert.match(manager, /downloadModel/);
+    assert.match(manager, /runSequentialCheck/);
+    assert.match(manager, /new File\(getContext\(\)\.getFilesDir\(\), "models"\)/);
+    assert.match(manager, /ACTION_OPEN_DOCUMENT/);
+    assert.match(manager, /\.part/);
+    const cmake = readFileSync(join(androidRoot, 'app/src/main/cpp/CMakeLists.txt'), 'utf8');
+    assert.match(cmake, /LLAMA_SOURCE_DIR/);
     assert.equal(readFileSync(join(androidRoot, 'app/src/main/assets/llama.cpp-LICENSE.txt'), 'utf8'), 'MIT test license\n');
   } finally {
     rmSync(temporaire, { recursive: true, force: true });

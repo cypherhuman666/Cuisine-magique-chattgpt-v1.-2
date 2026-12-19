@@ -55,9 +55,9 @@ Tous les chemins sont relatifs : l'application fonctionne sous `https://<compte>
 
 ## Construire l’APK Android
 
-Le workflow `.github/workflows/android.yml` compile la PWA dans une coque Android Capacitor, intègre llama.cpp pour `arm64-v8a` et publie l’APK de débogage comme artefact **cuisine-magique-debug-apk** dans l’exécution du workflow (onglet **Actions**). Il se lance sur les pull requests, les pushes sur `main` et manuellement.
+Le workflow `.github/workflows/build-android.yml` compile la PWA dans une coque Android Capacitor avec Temurin Java 21, Android SDK 35 et llama.cpp épinglé, puis publie `app-debug.apk` comme artefact **cuisine-magique-debug-apk** dans l’exécution du workflow (onglet **Actions**). Il se lance sur les pull requests, les pushes sur `main` et manuellement.
 
-Les modèles GGUF ne sont pas embarqués dans l’APK : installez-les depuis Profil. Le runtime natif est compilé avec l’APK, mais l’inférence réelle doit être vérifiée sur un appareil Android arm64 disposant de suffisamment de mémoire.
+Les modèles GGUF ne sont pas embarqués dans l’APK : au premier lancement, après la création du profil, l’assistant propose l’installation recommandée des deux modèles (environ 7,4 Go) ou un choix libre. Seuls les modèles sélectionnés sont téléchargés, vérifiés et testés séquentiellement ; l’utilisateur peut aussi reporter l’installation et la reprendre dans Profil. Les fichiers sont conservés dans le stockage privé `filesDir/models/<id>/`, avec un manifeste qui permet à l’application de retrouver et vérifier leurs chemins au redémarrage. L’analyse photo nécessite les deux IA ; les autres fonctions restent disponibles sans elles. MiniCPM-V effectue la vision/OCR multimodale, sans moteur OCR séparé. Le runtime natif est compilé avec l’APK arm64 ; après le téléchargement initial des modèles, l’inférence est locale et hors ligne. Elle doit être vérifiée sur un appareil disposant de suffisamment de mémoire.
 
 ## Architecture
 

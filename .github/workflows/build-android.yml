@@ -1,0 +1,56 @@
+name: Build Android debug APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_BUILD_PARALLEL_LEVEL: 2
+  JAVA_TOOL_OPTIONS: -Xmx2g -XX:MaxMetaspaceSize=512m
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
+            ndk;27.2.12479018
+            cmake;3.22.1
+
+      - name: Checkout pinned llama.cpp
+        run: |
+          git clone https://github.com/ggml-org/llama.cpp.git /tmp/llama.cpp
+          git -C /tmp/llama.cpp checkout 3e3b487943e5c9608533476ae7edf35f748074f8
+
+      - name: Install dependencies, build web app, and prepare Android
+        run: npm ci && npm run build && npx cap add android && node scripts/prepare-android.mjs android /tmp/llama.cpp && npx cap sync android
+
+      - name: Compile debug APK
+        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        working-directory: android
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cuisine-magique-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

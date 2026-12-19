@@ -10,6 +10,7 @@ import { vuePhoto, apresRenduPhoto, fermerPhoto } from './vue-photo.js';
 import { vueRecettes } from './vue-recettes.js';
 import { vueCuisine, dessinerMinuteurs, veille } from './vue-cuisine.js';
 import { vueProfil, brancherProfil, appliquerApparence, sauvegardeConseillee } from './vue-profil.js';
+import { SLOTS, checkModelsStatus, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, runSequentialCheck, ecouterProgressionInstallation } from './ia-adaptateur.js';
 
 const ICONES = {
   inventaire: '<path d="M4 7l8-4 8 4v10l-8 4-8-4z"/><path d="M4 7l8 4 8-4M12 11v10"/>',
@@ -20,13 +21,33 @@ const ICONES = {
 const ONGLETS = [['inventaire', 'Inventaire'], ['recettes', 'Recettes'], ['cuisiner', 'Cuisiner'], ['profil', 'Profil']];
 
 const racine = document.getElementById('vue');
+const CLE_IA_INSTALLATION_TERMINEE = 'cm:ia-installation-terminee';
 let jeton = 0;
+let ecouteProgressionIA = null;
 
 async function dessiner() {
   const mon = ++jeton;
   const actif = document.activeElement;
   const lien = actif?.dataset?.bind && actif.tagName === 'INPUT' ? { bind: actif.dataset.bind, debut: actif.selectionStart, fin: actif.selectionEnd } : null;
   if (!D.ctx.userId) { racine.innerHTML = vueAccueil(); majNavigation(false); return; }
+  if (S.onboardingIA) {
+    try {
+      const status = await checkModelsStatus();
+      if (status?.ready) {
+        S.onboardingIA = false;
+        localStorage.removeItem(CLE_IA_INSTALLATION_TERMINEE);
+      }
+      else {
+        racine.innerHTML = vueOnboarding(status);
+        majNavigation(false);
+        return;
+      }
+    } catch (e) {
+      racine.innerHTML = vueOnboarding(null, messageErreur(e));
+      majNavigation(false);
+      return;
+    }
+  }
   let html;
   try {
     html = S.onglet === 'inventaire' ? (S.photo ? vuePhoto() : S.scan ? vueScan() : vueInventaire())
@@ -66,6 +87,38 @@ function vueAccueil() {
     <button class="btn primaire grand" data-act="onb-valider">Commencer</button></section>`;
 }
 
+function vueOnboarding(status, error = '') {
+  const slots = status?.slots ?? {};
+  const libre = S.iaModeInstallation === 'libre';
+  const selection = Object.entries(SLOTS).filter(([slot]) => !libre || S.iaSelectionInstallation[slot]);
+  const selectionPrete = selection.every(([slot, info]) => slots[info.id]?.ready);
+  return `<section class="ecran accueil"><h1>Bienvenue, ${esc(D.profil()?.pseudonyme ?? '')}</h1>
+    <h2>Préparer vos IA locales</h2>
+    <p>Les modèles sont téléchargés dans l’espace privé de l’application et leurs fichiers sont vérifiés. L’installation recommandée configure les deux IA nécessaires à l’analyse photo, soit environ 7,4 Go.</p>
+    ${error ? `<div class="bandeau danger" role="alert">${esc(error)}</div>` : ''}
+    <div class="segments" role="group" aria-label="Mode d’installation des IA">
+      <button class="segment ${!libre ? 'actif' : ''}" data-act="onb-ia-mode" data-mode="recommandee" aria-pressed="${!libre}" ${S.iaInstallationEnCours ? 'disabled' : ''}>Recommandée · les deux IA</button>
+      <button class="segment ${libre ? 'actif' : ''}" data-act="onb-ia-mode" data-mode="libre" aria-pressed="${libre}" ${S.iaInstallationEnCours ? 'disabled' : ''}>Choix libre</button>
+    </div>
+    ${Object.entries(SLOTS).map(([slot, info]) => {
+      const model = slots[info.id];
+      const inclus = !libre || S.iaSelectionInstallation[slot];
+      return `<article class="carte pad"><label class="case"><input type="checkbox" data-bind="onbia.${slot}" ${inclus ? 'checked' : ''} ${libre && !S.iaInstallationEnCours ? '' : 'disabled'}>${esc(info.nom)} · ${esc(info.taille)}</label>
+        <p>${model?.ready ? '<span class="ok">Installé et testé</span>' : model?.installed ? '<span class="ok">Fichiers vérifiés, test à effectuer</span>' : '<strong>Non installé</strong>'}</p>
+        <div class="actions-lot">
+          ${importerModeleDisponible() ? `<button class="btn petit" data-act="onb-ia-importer" data-slot="${slot}" ${S.iaInstallationEnCours ? 'disabled' : ''}>Importer les fichiers existants</button>` : ''}
+        </div></article>`;
+    }).join('')}
+    <p class="aide">Pour l’analyse photo, les deux modèles sont requis : MiniCPM-V lit l’image et Gemma structure les produits. Les autres fonctions restent disponibles sans IA. Chaque modèle est testé séparément ; ils ne sont jamais chargés ensemble.</p>
+    <p class="meta" aria-live="polite">${esc(S.iaProgressionInstallation)}</p>
+    <div class="actions-bas">
+      <button class="btn primaire grand" data-act="onb-ia-installer-selection" ${selection.length && !S.iaInstallationEnCours ? '' : 'disabled'}>Installer et tester la sélection (${selection.length})</button>
+      <button class="btn grand" data-act="onb-ia-terminer" ${selectionPrete && !S.iaInstallationEnCours ? '' : 'disabled'}>Continuer vers Cuisine Magique</button>
+    </div>
+    <button class="btn" data-act="onb-ia-passer">Passer cette étape et configurer plus tard dans Profil</button>
+  </section>`;
+}
+
 ACTIONS.onglet = (el) => { if (S.photo) fermerPhoto(); S.scan = null; S.onglet = el.dataset.k; dessiner(); window.scrollTo(0, 0); };
 ACTIONS['aller-profil'] = () => { S.onglet = 'profil'; dessiner(); };
 ACTIONS['onb-valider'] = async () => {
@@ -76,8 +129,89 @@ ACTIONS['onb-valider'] = async () => {
   D.creerProfil({ pseudonyme: pseudo, foyerNom: foyer, ingredientsBase: base });
   await P.sauvegarderMaintenant();
   P.demanderPersistance();
-  toast('Votre espace est prêt.');
+  if (globalThis.Capacitor?.isNativePlatform?.()) S.onboardingIA = true;
+  toast(S.onboardingIA ? 'Votre profil est prêt. Configurons les IA locales.' : 'Votre espace est prêt.');
   dessiner();
+};
+
+function suivreProgressionInstallationIA() {
+  if (ecouteProgressionIA) return;
+  ecouteProgressionIA = ecouterProgressionInstallation((progression) => {
+    const format = (octets) => octets >= 1073741824 ? `${(octets / 1073741824).toFixed(2)} Gio` : `${(octets / 1048576).toFixed(0)} Mio`;
+    const total = progression.totalBytes > 0 ? format(progression.totalBytes) : 'taille inconnue';
+    S.iaProgressionInstallation = `${progression.fileName} : ${format(progression.receivedBytes)} / ${total}`;
+    dessiner();
+  });
+}
+
+ACTIONS['onb-ia-mode'] = (el) => {
+  S.iaModeInstallation = el.dataset.mode === 'libre' ? 'libre' : 'recommandee';
+  dessiner();
+};
+BIND.onbia = (el, slot) => {
+  if (Object.hasOwn(S.iaSelectionInstallation, slot)) S.iaSelectionInstallation[slot] = el.checked;
+  dessiner();
+};
+ACTIONS['onb-ia-installer-selection'] = async (el) => {
+  const selection = Object.entries(SLOTS).filter(([slot]) => S.iaModeInstallation !== 'libre' || S.iaSelectionInstallation[slot]);
+  if (!selection.length) return;
+  el.disabled = true;
+  S.iaInstallationEnCours = true;
+  S.iaProgressionInstallation = 'Préparation du téléchargement…';
+  suivreProgressionInstallationIA();
+  await dessiner();
+  try {
+    let status = await checkModelsStatus();
+    if (!status?.slots) throw new Error('Le gestionnaire natif des modèles est indisponible.');
+    for (const [slot, info] of selection) {
+      let modelStatus = status.slots[info.id];
+      if (!modelStatus?.installed) {
+        await installerModele(slot);
+        status = await checkModelsStatus();
+        modelStatus = status?.slots?.[info.id];
+      }
+      if (!modelStatus?.ready) {
+        S.iaProgressionInstallation = `Test natif de ${info.nom}…`;
+        await dessiner();
+        await runSequentialCheck(slot);
+      }
+      status = await checkModelsStatus();
+    }
+    S.iaProgressionInstallation = '';
+    toast('La sélection est installée et testée.');
+  } finally {
+    S.iaInstallationEnCours = false;
+    S.iaProgressionInstallation = '';
+    await dessiner();
+  }
+};
+ACTIONS['onb-ia-importer'] = async (el) => {
+  el.disabled = true;
+  try {
+    const result = await importerModeleDepuisFichiers(el.dataset.slot);
+    if (result?.cancelled) return;
+    await runSequentialCheck(el.dataset.slot);
+    toast('Les fichiers ont été importés et testés.');
+    await dessiner();
+  } finally { el.disabled = false; }
+};
+ACTIONS['onb-ia-terminer'] = async () => {
+  const status = await checkModelsStatus();
+  const selection = Object.entries(SLOTS).filter(([slot]) => S.iaModeInstallation !== 'libre' || S.iaSelectionInstallation[slot]);
+  if (selection.some(([, info]) => !status?.slots?.[info.id]?.ready)) {
+    throw new Error('Installez et testez les IA sélectionnées, ou passez cette étape pour continuer sans IA.');
+  }
+  S.onboardingIA = false;
+  if (status?.ready) localStorage.removeItem(CLE_IA_INSTALLATION_TERMINEE);
+  else localStorage.setItem(CLE_IA_INSTALLATION_TERMINEE, '1');
+  toast(status?.ready ? 'Les deux IA sont prêtes.' : 'Vous pourrez installer les IA plus tard dans Profil.');
+  await dessiner();
+};
+ACTIONS['onb-ia-passer'] = async () => {
+  S.onboardingIA = false;
+  localStorage.setItem(CLE_IA_INSTALLATION_TERMINEE, '1');
+  toast('Configuration IA reportée. Vous pourrez la reprendre dans Profil.');
+  await dessiner();
 };
 
 BIND.inv = (el) => { S.recherche = el.value; dessiner(); };
@@ -119,6 +253,11 @@ async function boot() {
     const int = await demarrer();
     D.chargerContexte();
     if (!int.ok) toast('Attention : la vérification d\'intégrité a signalé un problème. Voir Profil.', 'erreur');
+    if (D.ctx.userId && globalThis.Capacitor?.isNativePlatform?.()) {
+      const modelStatus = await checkModelsStatus();
+      S.onboardingIA = !modelStatus?.ready && localStorage.getItem(CLE_IA_INSTALLATION_TERMINEE) !== '1';
+      if (modelStatus?.ready) localStorage.removeItem(CLE_IA_INSTALLATION_TERMINEE);
+    }
     if (D.ctx.userId) P.demanderPersistance();
     await dessiner();
     majStatut();

@@ -8,6 +8,11 @@ export const S = {
   installation: null,
   scan: null,
   photo: null,
+  onboardingIA: false,
+  iaModeInstallation: 'recommandee',
+  iaSelectionInstallation: { vision: true, analyse: true },
+  iaInstallationEnCours: false,
+  iaProgressionInstallation: '',
 };
 export const ACTIONS = {};
 export const BIND = {}; // gestionnaires d'événements input : data-bind="ns.chemin"

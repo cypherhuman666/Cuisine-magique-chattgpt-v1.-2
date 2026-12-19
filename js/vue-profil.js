@@ -4,7 +4,7 @@ import * as DB from './db.js';
 import { octetsSauvegarde, importer } from './demarrage.js';
 import { S, ACTIONS, render } from './etat.js';
 import { esc, dialogue, options, toast, messageErreur } from './ui.js';
-import { SLOTS, modeleConfigure, configurerModele, statutModele, installerModele, activerModele, desinstallerModele, ecouterProgressionInstallation } from './ia-adaptateur.js';
+import { SLOTS, modeleConfigure, configurerModele, statutModele, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, activerModele, desinstallerModele, ecouterProgressionInstallation } from './ia-adaptateur.js';
 
 const TAILLES = { petit: 'Normale', moyen: 'Grande', grand: 'Très grande' };
 const GRAVITES = { allergie: 'Allergie', intolerance: 'Intolérance', preference: 'Préférence (n\'est pas une allergie)' };
@@ -72,17 +72,15 @@ export async function vueProfil() {
     <div class="carte pad">
       <p class="aide">Aucune clé API, aucun envoi de photo, aucun abonnement. Dans l’application Android, les modèles GGUF sont exécutés localement par llama.cpp. Les deux slots sont chargés séquentiellement : IA 1 est déchargée avant IA 2.</p>
       ${slotsIA.map(({ slot, info, statut: st }) => `<article class="carte pad"><strong>${esc(info.role)}</strong><p>${esc(info.nom)} · ${esc(info.taille)}</p>
-        <p class="meta">Modèle configuré : ${esc(modeleConfigure(slot))} · ${st.installe ? '<span class="ok">Fichiers GGUF installés et vérifiés</span>' : '<strong>Non installé</strong>'}</p>
+        <p class="meta">Modèle configuré : ${esc(modeleConfigure(slot))} · ${st.installe ? (st.pret ? '<span class="ok">Prêt · test natif réussi</span>' : '<span class="ok">Fichiers GGUF installés et vérifiés</span>') : '<strong>Non installé</strong>'}</p>
         <p class="meta" data-ia-progress="${slot}" aria-live="polite"></p>
         <label>Modèle<select data-ia-slot="${slot}">${Object.values(SLOTS).map((m) => `<option value="${esc(m.id)}" ${modeleConfigure(slot) === m.id ? 'selected' : ''}>${esc(m.nom)}</option>`).join('')}</select></label>
         <div class="actions-lot"><button class="btn petit primaire" data-act="pro-ia-installer" data-slot="${slot}">Télécharger / Installer les deux fichiers</button>
-          <a class="btn petit" data-ia-download="modele" href="${esc(info.urlModele)}" target="_blank" rel="noopener noreferrer">Télécharger le modèle</a>
-          <a class="btn petit" data-ia-download="projecteur" href="${esc(info.urlProjecteur)}" target="_blank" rel="noopener noreferrer">Télécharger le projecteur</a>
-          <a class="btn petit" data-ia-fallback href="${esc(info.urlDepot)}" target="_blank" rel="noopener noreferrer">Dépôt officiel / autres versions</a>
+          ${importerModeleDisponible() ? `<button class="btn petit" data-act="pro-ia-importer" data-slot="${slot}">Importer les fichiers déjà téléchargés</button>` : ''}
           <button class="btn petit" data-act="pro-ia-activer" data-slot="${slot}" ${st.installe && st.inferenceDisponible ? '' : 'disabled'}>Activer</button>
           <button class="btn petit danger" data-act="pro-ia-desinstaller" data-slot="${slot}" ${st.installe ? '' : 'disabled'}>Désinstaller</button></div></article>`).join('')}
       <button class="btn petit" data-act="pro-ia-repli">Utiliser le même modèle IA 2 pour les deux slots</button>
-      <p class="meta">Dans Android, l’installation télécharge le modèle et son projecteur d’image, les vérifie et les conserve dans le stockage privé. L’inférence est exécutée hors ligne sur l’appareil ; la mémoire et la vitesse dépendent de celui-ci. La PWA ne peut pas accéder au moteur natif.</p>
+      <p class="meta">Dans Android, l’installation télécharge les fichiers autorisés directement dans le stockage privé ; aucun téléchargement passif vers « Téléchargements » n’est lancé. Pour réutiliser les fichiers qui s’y trouvent, importez le modèle et son projecteur d’image avec le sélecteur système. MiniCPM-V assure la vision et l’OCR multimodale sans moteur OCR séparé. L’inférence est séquentielle et hors ligne ; la mémoire et la vitesse dépendent de l’appareil. La PWA ne peut pas accéder au moteur natif.</p>
     </div>
 
     <h2>Apparence</h2>
@@ -100,7 +98,7 @@ export async function vueProfil() {
 export function brancherProfil() {
   if (!ecouteProgressionIA) {
     const ecoute = ecouterProgressionInstallation((p) => {
-      const slot = Object.keys(SLOTS).find((cle) => SLOTS[cle].id === p.id);
+      const slot = Object.keys(SLOTS).find((cle) => SLOTS[cle].id === (p.id ?? p.slot));
       const cible = slot && document.querySelector(`[data-ia-progress="${slot}"]`);
       if (!cible) return;
       const format = (n) => n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} Gio` : `${(n / 1048576).toFixed(0)} Mio`;
@@ -182,6 +180,15 @@ ACTIONS['pro-ia-installer'] = async (el) => {
   try {
     await installerModele(el.dataset.slot);
     toast('Les deux fichiers GGUF sont installés et vérifiés.');
+    render();
+  } finally { el.disabled = false; }
+};
+ACTIONS['pro-ia-importer'] = async (el) => {
+  el.disabled = true;
+  try {
+    const resultat = await importerModeleDepuisFichiers(el.dataset.slot);
+    if (resultat?.cancelled) return;
+    toast('Les deux fichiers GGUF ont été importés et vérifiés.');
     render();
   } finally { el.disabled = false; }
 };

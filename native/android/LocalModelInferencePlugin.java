@@ -1,12 +1,17 @@
 package fr.cuisinemagique.app.nativeai;
 
 import android.app.ActivityManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
 import android.util.Base64;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
@@ -14,7 +19,7 @@ import java.util.concurrent.Executors;
 
 @CapacitorPlugin(name = "LocalModelInference")
 public class LocalModelInferencePlugin extends Plugin {
-    private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+    static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final String VISION_ID = "minicpm-v-4.7-1b";
     private static final long EXTRA_RAM_BYTES = 1024L * 1024L * 1024L;
     private static volatile String activeId;
@@ -33,8 +38,8 @@ public class LocalModelInferencePlugin extends Plugin {
     public void load(PluginCall call) {
         String id = call.getString("id");
         File model = modelFile(id);
-        File projector = VISION_ID.equals(id) ? projectorFile(id) : null;
-        if (model == null || !model.isFile() || (VISION_ID.equals(id) && (projector == null || !projector.isFile()))) {
+        File projector = projectorFile(id);
+        if (model == null || !model.isFile() || projector == null || !projector.isFile()) {
             call.reject("Installez et vérifiez d’abord les deux fichiers GGUF de ce modèle.");
             return;
         }
@@ -47,12 +52,12 @@ public class LocalModelInferencePlugin extends Plugin {
                 ActivityManager manager = (ActivityManager) getContext().getSystemService(android.content.Context.ACTIVITY_SERVICE);
                 if (manager == null) throw new IOException("Impossible de vérifier la mémoire disponible de l’appareil.");
                 manager.getMemoryInfo(memory);
-                long weights = model.length() + (projector == null ? 0 : projector.length());
+                long weights = model.length() + projector.length();
                 if (memory.availMem < weights + EXTRA_RAM_BYTES) {
                     throw new IOException("Mémoire vive insuffisante pour ce modèle. Choisissez un modèle plus petit ou un appareil avec davantage de RAM.");
                 }
 
-                String error = NativeLlama.load(model.getAbsolutePath(), projector == null ? "" : projector.getAbsolutePath());
+                String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath());
                 if (error != null && !error.isEmpty()) throw new IOException(error);
                 activeId = id;
                 JSObject result = new JSObject();
@@ -116,6 +121,45 @@ public class LocalModelInferencePlugin extends Plugin {
             call.reject("Chargez un modèle GGUF avant l’analyse.");
             return;
         }
+
+        static void runCheck(Context context, String id, File model, File projector) throws IOException {
+            activeId = null;
+            NativeLlama.unload();
+            ActivityManager manager = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+            if (manager == null) throw new IOException("Impossible de vérifier la mémoire disponible de l’appareil.");
+            ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+            manager.getMemoryInfo(memory);
+            if (memory.availMem < model.length() + projector.length() + EXTRA_RAM_BYTES) {
+                throw new IOException("Mémoire vive insuffisante pour exécuter ce modèle sur cet appareil.");
+            }
+            String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath());
+            if (error != null && !error.isEmpty()) throw new IOException(error);
+            activeId = id;
+            try {
+                String result;
+                if (VISION_ID.equals(id)) {
+                    Bitmap bitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888);
+                    Canvas canvas = new Canvas(bitmap);
+                    canvas.drawColor(Color.WHITE);
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)) {
+                        throw new IOException("Création de l’image de test impossible.");
+                    }
+                    bitmap.recycle();
+                    result = NativeLlama.generateVision("Décris brièvement cette image de test. Image : <__media__>", bytes.toByteArray(), 16);
+                } else {
+                    result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
+                }
+                if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
+            } finally {
+                NativeLlama.unload();
+                activeId = null;
+            }
+        }
+
+        static void clearActiveModel() {
+            activeId = null;
+        }
         if (prompt == null || prompt.length() > 64000) {
             call.reject("Le prompt d’analyse est absent ou trop volumineux.");
             return;
@@ -139,7 +183,12 @@ public class LocalModelInferencePlugin extends Plugin {
     }
 
     private File projectorFile(String id) {
-        if (!VISION_ID.equals(id)) return null;
-        return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-model-f16.gguf");
+        if (VISION_ID.equals(id)) {
+            return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-model-f16.gguf");
+        }
+        if ("gemma-4-e4b".equals(id)) {
+            return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-gemma-4-E4B-it-BF16.gguf");
+        }
+        return null;
     }
 }
