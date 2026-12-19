@@ -105,7 +105,24 @@ export function apresRenduPhoto() {
   const p = S.photo;
   if (!p) return;
   const videoLive = document.getElementById('photo-live-video');
-  if (videoLive && fluxCamera && videoLive.srcObject !== fluxCamera) videoLive.srcObject = fluxCamera;
+  if (videoLive) {
+    videoLive.setAttribute('playsinline', '');
+    videoLive.setAttribute('autoplay', '');
+    videoLive.muted = true;
+    if (fluxCamera && videoLive.srcObject !== fluxCamera) {
+      const stream = fluxCamera;
+      videoLive.srcObject = stream;
+      videoLive.play().catch((e) => {
+        if (fluxCamera !== stream) return;
+        console.error('Erreur de lecture du flux caméra :', e);
+        arreterCamera();
+        if (S.photo) {
+          S.photo.erreur = 'Impossible d’afficher l’aperçu caméra. Vérifiez les autorisations du navigateur, puis réessayez.';
+          render();
+        }
+      });
+    }
+  }
   const input = document.getElementById('photo-fichiers');
   if (input) input.onchange = async () => {
     const fichiers = [...input.files].slice(0, MAX_PHOTOS - p.images.length);
@@ -132,7 +149,9 @@ async function extraireVuesVideo(fichier) {
   if (!fichier.type.startsWith('video/')) throw new Error('Sélectionnez un fichier vidéo.');
   const url = URL.createObjectURL(fichier);
   const video = document.createElement('video');
-  video.preload = 'metadata'; video.muted = true; video.playsInline = true; video.src = url;
+  video.preload = 'metadata'; video.muted = true; video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.src = url;
   try {
     await new Promise((ok, ko) => { video.onloadedmetadata = ok; video.onerror = () => ko(new Error('Format vidéo non pris en charge par ce navigateur.')); });
     const temps = instantsVideo(video.duration, MAX_PHOTOS, Math.max(1.5, video.duration / MAX_PHOTOS));

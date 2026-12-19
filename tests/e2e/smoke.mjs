@@ -33,6 +33,14 @@ page.on('pageerror', (e) => errors.push(e.message));
 page.on('request', (r) => { if (!r.url().startsWith(origin)) external.push(r.url()); });
 await page.route('**/vendor/sql-wasm.js', (r) => r.fulfill({ contentType: 'text/javascript', body: readFileSync(new URL('./faux-sqljs.js', import.meta.url)) }));
 await page.addInitScript(() => {
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia: async () => new MediaStream() },
+  });
+  HTMLMediaElement.prototype.play = function () {
+    this.dataset.playRequested = 'true';
+    return Promise.resolve();
+  };
   let loaded = null;
   window.CuisineMagiqueLocalAI = {
     async load(id) { if (loaded) throw new Error('Deux modèles résidents'); loaded = id; },
@@ -48,6 +56,18 @@ await page.fill('#onb-pseudo', 'Test local');
 await click('[data-act="onb-valider"]');
 await page.waitForSelector('text=Votre stock est vide');
 await click('[data-act="photo-ouvrir"]');
+await click('[data-act="photo-mode"][data-mode="live"]');
+await click('[data-act="photo-live-demarrer"]');
+const videoLive = page.locator('#photo-live-video');
+if (!(await videoLive.evaluate((video) => video.hasAttribute('playsinline')
+  && video.hasAttribute('autoplay')
+  && video.muted
+  && video.dataset.playRequested === 'true'
+  && video.srcObject instanceof MediaStream))) {
+  throw new Error('La caméra doit être rattachée à une vidéo configurée pour la lecture mobile.');
+}
+await click('[data-act="photo-live-arreter"]');
+await click('[data-act="photo-mode"][data-mode="photo"]');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lS8AAAAASUVORK5CYII=', 'base64');
 await page.locator('#photo-fichiers').setInputFiles({ name: 'zone.png', mimeType: 'image/png', buffer: png });
 await page.waitForSelector('.vignettes img');
