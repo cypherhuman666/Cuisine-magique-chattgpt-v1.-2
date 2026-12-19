@@ -59,11 +59,11 @@ public class LocalModelInstallerPlugin extends Plugin {
             "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true"
         ),
         new ModelFiles(
-            "gemma-4-e4b",
-            "gemma-4-E4B-it-Q4_0.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf?download=true",
-            "mmproj-gemma-4-E4B-it-BF16.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-BF16.gguf?download=true"
+            "gemma-4-e2b",
+            "gemma-4-E2B-it-Q4_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf?download=true",
+            "mmproj-gemma-4-E2B-it-Q8_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf?download=true"
         )
     };
 
@@ -87,6 +87,7 @@ public class LocalModelInstallerPlugin extends Plugin {
         EXECUTOR.execute(() -> {
             File stage = modelDirectory(model.id + ".installing");
             try {
+                if (model.id.equals("gemma-4-e2b")) removeLegacyGemmaE4B();
                 JSObject existing = statusFor(model);
                 if (existing.getBoolean("installed", false)) {
                     call.resolve(existing);
@@ -159,6 +160,7 @@ public class LocalModelInstallerPlugin extends Plugin {
         EXECUTOR.execute(() -> {
             File stage = modelDirectory(model.id + ".installing");
             try {
+                if (model.id.equals("gemma-4-e2b")) removeLegacyGemmaE4B();
                 Uri modelUri = null;
                 Uri projectorUri = null;
                 for (Uri uri : uris) {
@@ -218,6 +220,29 @@ public class LocalModelInstallerPlugin extends Plugin {
 
     private File modelsRoot() {
         return new File(getContext().getFilesDir(), "models");
+    }
+
+    private void removeLegacyGemmaE4B() throws IOException {
+        File legacyDirectory = modelDirectory("gemma-4-e4b");
+        File legacyModel = new File(legacyDirectory, "gemma-4-E4B-it-Q4_0.gguf");
+        File legacyProjector = new File(legacyDirectory, "mmproj-gemma-4-E4B-it-BF16.gguf");
+        File manifest = new File(legacyDirectory, "manifest.json");
+        if (!manifest.isFile()) return;
+        try (FileInputStream input = new FileInputStream(manifest)) {
+            byte[] bytes = new byte[(int) Math.min(manifest.length(), 8192L)];
+            int count = input.read(bytes);
+            JSONObject saved = new JSONObject(new String(bytes, 0, Math.max(count, 0), "UTF-8"));
+            if (!"gemma-4-e4b".equals(saved.optString("id"))
+                || !legacyModel.getName().equals(saved.optString("modelName"))
+                || !legacyProjector.getName().equals(saved.optString("projectorName"))
+                || !legacyModel.isFile() || !legacyProjector.isFile()
+                || legacyModel.length() != saved.optLong("modelBytes", -1)
+                || legacyProjector.length() != saved.optLong("projectorBytes", -1)
+                || !hasGgufMagic(legacyModel) || !hasGgufMagic(legacyProjector)) return;
+        } catch (org.json.JSONException e) {
+            return;
+        }
+        deleteTree(legacyDirectory);
     }
 
     private File modelDirectory(String name) {

@@ -198,8 +198,8 @@ public class LocalModelInferencePlugin extends Plugin {
     }
 
     private File modelFile(String id) {
-        if (!VISION_ID.equals(id) && !"gemma-4-e4b".equals(id)) return null;
-        String name = VISION_ID.equals(id) ? "MiniCPM-V-4_7-1B-Q4_K_M.gguf" : "gemma-4-E4B-it-Q4_0.gguf";
+        if (!VISION_ID.equals(id) && !"gemma-4-e2b".equals(id)) return null;
+        String name = VISION_ID.equals(id) ? "MiniCPM-V-4_7-1B-Q4_K_M.gguf" : "gemma-4-E2B-it-Q4_0.gguf";
         return new File(new File(getContext().getFilesDir(), "models/" + id), name);
     }
 
@@ -207,8 +207,8 @@ public class LocalModelInferencePlugin extends Plugin {
         if (VISION_ID.equals(id)) {
             return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-model-f16.gguf");
         }
-        if ("gemma-4-e4b".equals(id)) {
-            return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-gemma-4-E4B-it-BF16.gguf");
+        if ("gemma-4-e2b".equals(id)) {
+            return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-gemma-4-E2B-it-Q8_0.gguf");
         }
         return null;
     }

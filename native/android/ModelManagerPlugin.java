@@ -36,7 +36,7 @@ public class ModelManagerPlugin extends Plugin {
     static final ExecutorService EXECUTOR = LocalModelInferencePlugin.EXECUTOR;
     private static final long RESERVE_BYTES = 64L * 1024L * 1024L;
     private static final String VISION_ID = "minicpm-v-4.7-1b";
-    private static final String ANALYSIS_ID = "gemma-4-e4b";
+    private static final String ANALYSIS_ID = "gemma-4-e2b";
     private final AtomicReference<AtomicBoolean> activeCheckCancellation = new AtomicReference<>();
 
     private static final class ModelFiles {
@@ -65,10 +65,10 @@ public class ModelManagerPlugin extends Plugin {
         ),
         new ModelFiles(
             ANALYSIS_ID,
-            "gemma-4-E4B-it-Q4_0.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf?download=true",
-            "mmproj-gemma-4-E4B-it-BF16.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-BF16.gguf?download=true"
+            "gemma-4-E2B-it-Q4_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf?download=true",
+            "mmproj-gemma-4-E2B-it-Q8_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf?download=true"
         )
     };
 
@@ -128,6 +128,7 @@ public class ModelManagerPlugin extends Plugin {
         }
         EXECUTOR.execute(() -> {
             try {
+                if (model.id.equals(ANALYSIS_ID)) removeLegacyGemmaE4B();
                 Uri uri = Uri.parse(uriText);
                 String name = displayName(uri);
                 File directory = modelDirectory(model);
@@ -179,6 +180,7 @@ public class ModelManagerPlugin extends Plugin {
             HttpURLConnection connection = null;
             File partial = new File(destination.getParentFile(), destination.getName() + ".part");
             try {
+                if (model.id.equals(ANALYSIS_ID) && source.equals(model.modelUrl)) removeLegacyGemmaE4B();
                 if (!destination.getParentFile().exists() && !destination.getParentFile().mkdirs()) {
                     throw new IOException("Création du dossier modèles impossible.");
                 }
@@ -320,6 +322,35 @@ public class ModelManagerPlugin extends Plugin {
 
     private File modelsRoot() {
         return new File(getContext().getFilesDir(), "models");
+    }
+
+    private void removeLegacyGemmaE4B() throws IOException {
+        File legacyDirectory = new File(modelsRoot(), "gemma-4-e4b");
+        File legacyModel = new File(legacyDirectory, "gemma-4-E4B-it-Q4_0.gguf");
+        File legacyProjector = new File(legacyDirectory, "mmproj-gemma-4-E4B-it-BF16.gguf");
+        File manifest = new File(legacyDirectory, "manifest.json");
+        if (!manifest.isFile()) return;
+        try (FileInputStream input = new FileInputStream(manifest)) {
+            byte[] bytes = new byte[(int) Math.min(manifest.length(), 8192L)];
+            int count = input.read(bytes);
+            JSONObject saved = new JSONObject(new String(bytes, 0, Math.max(count, 0), "UTF-8"));
+            if (!"gemma-4-e4b".equals(saved.optString("id"))
+                || !legacyModel.getName().equals(saved.optString("modelName"))
+                || !legacyProjector.getName().equals(saved.optString("projectorName"))
+                || !legacyModel.isFile() || !legacyProjector.isFile()
+                || legacyModel.length() != saved.optLong("modelBytes", -1)
+                || legacyProjector.length() != saved.optLong("projectorBytes", -1)
+                || !hasGgufMagic(legacyModel) || !hasGgufMagic(legacyProjector)) return;
+        } catch (org.json.JSONException e) {
+            return;
+        }
+        if (!legacyModel.delete() || !legacyProjector.delete() || !manifest.delete()) {
+            throw new IOException("Impossible de remplacer l’ancien modèle Gemma E4B.");
+        }
+        File[] remaining = legacyDirectory.listFiles();
+        if (remaining != null && remaining.length == 0 && !legacyDirectory.delete()) {
+            throw new IOException("Impossible de nettoyer l’ancien dossier Gemma E4B.");
+        }
     }
 
     private File modelDirectory(ModelFiles model) {

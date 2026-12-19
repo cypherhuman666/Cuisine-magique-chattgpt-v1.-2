@@ -83,8 +83,8 @@ const liensModeles = page.locator('a[data-ia-download]');
 const urlsModeles = [
   'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/MiniCPM-V-4_7-1B-Q4_K_M.gguf?download=true',
   'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true',
-  'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf?download=true',
-  'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-BF16.gguf?download=true',
+  'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf?download=true',
+  'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf?download=true',
 ];
 if (await liensModeles.count() !== urlsModeles.length) throw new Error('Les quatre liens de téléchargement des modèles et projecteurs doivent apparaître dans Profil.');
 for (const [i, url] of urlsModeles.entries()) {
@@ -93,7 +93,7 @@ for (const [i, url] of urlsModeles.entries()) {
 const depots = page.locator('a[data-ia-fallback]');
 const urlsDepots = [
   'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf',
-  'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF',
+  'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF',
 ];
 if (await depots.count() !== urlsDepots.length) throw new Error('Chaque IA doit proposer un dépôt officiel en lien de secours.');
 for (const [i, url] of urlsDepots.entries()) {

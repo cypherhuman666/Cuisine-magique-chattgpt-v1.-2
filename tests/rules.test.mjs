@@ -217,6 +217,12 @@ test('IA locale : les deux slots sont chargés strictement en séquence et déch
   definirRuntimeLocal(null);
 });
 
+test('configuration Gemma E4B existante migre vers le modèle E2B moins gourmand', async () => {
+  const { configurerModele, modeleConfigure, SLOTS } = await import('../js/ia-adaptateur.js');
+  configurerModele('analyse', 'gemma-4-e4b');
+  assert.equal(modeleConfigure('analyse'), SLOTS.analyse.id);
+});
+
 test('installation native : état persistant, téléchargement des paires et suppression', async () => {
   const { definirRuntimeLocal, configurerModele, statutModele, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, desinstallerModele, analyserInventaireLocal, SLOTS } = await import('../js/ia-adaptateur.js');
   const appels = [];

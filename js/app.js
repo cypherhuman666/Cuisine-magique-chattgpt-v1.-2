@@ -107,7 +107,7 @@ function vueOnboarding(status, error = '') {
   const selectionPrete = selection.every(([slot, info]) => slots[info.id]?.ready);
   return `<section class="ecran accueil"><h1>Bienvenue, ${esc(D.profil()?.pseudonyme ?? '')}</h1>
     <h2>Préparer vos IA locales</h2>
-    <p>Les modèles sont téléchargés dans l’espace privé de l’application et leurs fichiers sont vérifiés. L’installation recommandée configure les deux IA nécessaires à l’analyse photo, soit environ 7,4 Go.</p>
+    <p>Les modèles sont téléchargés dans l’espace privé de l’application et leurs fichiers sont vérifiés. L’installation recommandée configure les deux IA nécessaires à l’analyse photo, soit environ 5,2 Go.</p>
     ${error ? `<div class="bandeau danger" role="alert">${esc(error)}</div>` : ''}
     <div class="segments" role="group" aria-label="Mode d’installation des IA">
       <button class="segment ${!libre ? 'actif' : ''}" data-act="onb-ia-mode" data-mode="recommandee" aria-pressed="${!libre}" ${S.iaInstallationEnCours ? 'disabled' : ''}>Recommandée · les deux IA</button>

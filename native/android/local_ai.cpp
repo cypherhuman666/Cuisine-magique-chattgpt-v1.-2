@@ -18,8 +18,8 @@
 
 namespace {
 
-constexpr int32_t kContextSize = 4096;
-constexpr int32_t kBatchSize = 512;
+constexpr int32_t kContextSize = 2048;
+constexpr int32_t kBatchSize = 128;
 constexpr int32_t kMaxGenerationTokens = 1024;
 
 std::mutex g_mutex;

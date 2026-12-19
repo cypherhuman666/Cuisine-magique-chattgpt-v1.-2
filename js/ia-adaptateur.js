@@ -8,10 +8,10 @@ export const SLOTS = {
     urlProjecteur: 'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true',
   },
   analyse: {
-    id: 'gemma-4-e4b', nom: 'Gemma 4 E4B', taille: 'environ 5,6 Go (GGUF Q4_0 + projecteur)', role: 'Analyse / structuration',
-    urlDepot: 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF',
-    urlModele: 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf?download=true',
-    urlProjecteur: 'https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-BF16.gguf?download=true',
+    id: 'gemma-4-e2b', nom: 'Gemma 4 E2B', taille: 'environ 3,4 Go (GGUF Q4_0 + projecteur Q8_0)', role: 'Analyse / structuration',
+    urlDepot: 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF',
+    urlModele: 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf?download=true',
+    urlProjecteur: 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf?download=true',
   },
 };
 const CLE = 'cm:ia-locale:';
@@ -157,7 +157,11 @@ export async function checkModelsStatus() {
     throw new Error(`Échec du plugin Capacitor ModelManager : ${error?.message || String(error)}`);
   }
 }
-export const modeleConfigure = (slot) => lire(CLE + slot) || SLOTS[slot]?.id;
+export function modeleConfigure(slot) {
+  const configured = lire(CLE + slot);
+  if (slot === 'analyse' && configured === 'gemma-4-e4b') return SLOTS.analyse.id;
+  return configured || SLOTS[slot]?.id;
+}
 export function configurerModele(slot, id) {
   if (!SLOTS[slot] || typeof id !== 'string' || !id.trim()) throw new Error('Configuration de modèle invalide.');
   ecrire(CLE + slot, id.trim());
