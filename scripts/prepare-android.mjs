@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const androidRoot = resolve(process.argv[2] ?? join(root, 'android'));
+const llamaRoot = resolve(process.argv[3] ?? join(root, 'native', 'llama.cpp'));
 const appRoot = join(androidRoot, 'app', 'src', 'main');
 const javaRoot = join(appRoot, 'java');
 
@@ -23,25 +24,49 @@ const activityPath = findMainActivity(javaRoot);
 if (!activityPath) throw new Error(`MainActivity.java absent sous ${javaRoot}; exécutez d’abord « npx cap add android ».`);
 
 const pluginPackage = 'fr.cuisinemagique.app.nativeai';
-const pluginSource = join(root, 'native', 'android', 'LocalModelInstallerPlugin.java');
-const pluginTarget = join(javaRoot, ...pluginPackage.split('.'), 'LocalModelInstallerPlugin.java');
-if (!existsSync(pluginSource)) throw new Error(`Source du plugin natif absente : ${pluginSource}`);
-mkdirSync(dirname(pluginTarget), { recursive: true });
-cpSync(pluginSource, pluginTarget);
+const pluginFiles = [
+  'LocalModelInstallerPlugin.java',
+  'LocalModelInferencePlugin.java',
+  'NativeLlama.java',
+];
+const pluginTargetDir = join(javaRoot, ...pluginPackage.split('.'));
+mkdirSync(pluginTargetDir, { recursive: true });
+for (const file of pluginFiles) {
+  const source = join(root, 'native', 'android', file);
+  if (!existsSync(source)) throw new Error(`Source du plugin natif absente : ${source}`);
+  cpSync(source, join(pluginTargetDir, file));
+}
+const cppTargetDir = join(appRoot, 'cpp');
+mkdirSync(cppTargetDir, { recursive: true });
+for (const file of ['CMakeLists.txt', 'local_ai.cpp']) {
+  const source = join(root, 'native', 'android', file);
+  if (!existsSync(source)) throw new Error(`Source native absente : ${source}`);
+  cpSync(source, join(cppTargetDir, file));
+}
+const llamaLicense = join(llamaRoot, 'LICENSE');
+if (!existsSync(llamaLicense)) throw new Error(`llama.cpp absent ou sans licence : ${llamaRoot}`);
+const assetsDir = join(appRoot, 'assets');
+mkdirSync(assetsDir, { recursive: true });
+cpSync(llamaLicense, join(assetsDir, 'llama.cpp-LICENSE.txt'));
 
 let activity = readFileSync(activityPath, 'utf8');
-const importLine = `import ${pluginPackage}.LocalModelInstallerPlugin;`;
-if (!activity.includes(importLine)) {
-  activity = activity.replace(/(package [\w.]+;\s*)/, `$1\n${importLine}\n`);
+const pluginClasses = ['LocalModelInstallerPlugin', 'LocalModelInferencePlugin'];
+for (const pluginClass of pluginClasses) {
+  const importLine = `import ${pluginPackage}.${pluginClass};`;
+  if (!activity.includes(importLine)) {
+    activity = activity.replace(/(package [\w.]+;\s*)/, `$1\n${importLine}\n`);
+  }
 }
-if (!activity.includes('LocalModelInstallerPlugin.class')) {
+const missingRegistrations = pluginClasses.filter((pluginClass) => !activity.includes(`${pluginClass}.class`));
+if (missingRegistrations.length) {
+  const registrations = missingRegistrations.map((pluginClass) => `        registerPlugin(${pluginClass}.class);`).join('\n');
   const onCreate = /(public\s+void\s+onCreate\s*\([^)]*\)\s*\{)/;
   if (onCreate.test(activity)) {
-    activity = activity.replace(onCreate, '$1\n        registerPlugin(LocalModelInstallerPlugin.class);');
+    activity = activity.replace(onCreate, `$1\n${registrations}`);
   } else {
     const declaration = /(public\s+class\s+MainActivity\s+extends\s+BridgeActivity\s*\{)/;
     if (!declaration.test(activity)) throw new Error(`Structure MainActivity non reconnue : ${activityPath}`);
-    activity = activity.replace(declaration, '$1\n    @Override\n    public void onCreate(android.os.Bundle savedInstanceState) {\n        registerPlugin(LocalModelInstallerPlugin.class);\n        super.onCreate(savedInstanceState);\n    }\n');
+    activity = activity.replace(declaration, `$1\n    @Override\n    public void onCreate(android.os.Bundle savedInstanceState) {\n${registrations}\n        super.onCreate(savedInstanceState);\n    }\n`);
   }
   writeFileSync(activityPath, activity);
 }
@@ -52,4 +77,27 @@ let manifest = readFileSync(manifestPath, 'utf8');
 if (!manifest.includes('android.permission.INTERNET')) {
   manifest = manifest.replace('</manifest>', '    <uses-permission android:name="android.permission.INTERNET" />\n</manifest>');
   writeFileSync(manifestPath, manifest);
+}
+
+const gradlePath = join(androidRoot, 'app', 'build.gradle');
+if (!existsSync(gradlePath)) throw new Error(`Configuration Gradle Android absente : ${gradlePath}`);
+let gradle = readFileSync(gradlePath, 'utf8');
+if (!gradle.includes('externalNativeBuild')) {
+  gradle += `
+
+android {
+    defaultConfig {
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+}
+`;
+  writeFileSync(gradlePath, gradle);
 }

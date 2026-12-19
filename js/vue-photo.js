@@ -2,7 +2,7 @@
 import * as D from './data.js';
 import { S, ACTIONS, BIND, render } from './etat.js';
 import { esc, options, toast, UNITE_DEFAUT, dialogue } from './ui.js';
-import { analyserInventaireLocal, SLOTS } from './ia-adaptateur.js';
+import { analyserInventaireLocal, runtimeLocal, SLOTS } from './ia-adaptateur.js';
 import { UNITE_ID } from './ia-photo.js';
 import { proposerIngredient, libelleConfiance, parseQuantite, versBase } from './rules.js';
 import { instantsVideo, signatureVisuelle, imagesAssezDifferentes } from './capture-visuelle.js';
@@ -28,7 +28,7 @@ export function vuePhoto() {
   }
   if (p.etape === 'revue') return vueRevue(p, retour);
   const emps = D.emplacements();
-  const runtimePresent = !!globalThis.CuisineMagiqueLocalAI;
+  const runtimePresent = !!runtimeLocal();
   const modes = `<div class="actions-lot capture-modes">
     <button class="btn ${p.mode === 'photo' ? 'primaire' : ''}" data-act="photo-mode" data-mode="photo">Photo</button>
     <button class="btn ${p.mode === 'video' ? 'primaire' : ''}" data-act="photo-mode" data-mode="video">Mini-vidéo</button>
@@ -51,7 +51,7 @@ export function vuePhoto() {
     ${p.erreur ? `<div class="bandeau danger" role="alert">${esc(p.erreur)}</div>` : ''}
     ${p.images.length ? `<div class="vignettes">${p.images.map((im, i) => `<figure><img src="${im.url}" alt="Vue ${i + 1}"><button class="btn petit danger" data-act="photo-retirer" data-i="${i}">Retirer</button></figure>`).join('')}</div>` : ''}
     <div class="actions-bas">${p.images.length < MAX_PHOTOS && p.mode !== 'live' ? entree : p.mode === 'live' ? '' : '<p class="aide">Maximum atteint (8 vues).</p>'}</div>
-    ${p.images.length ? `<div class="carte pad"><h2>Analyse locale</h2><p>IA 1 : ${esc(SLOTS.vision.nom)}. IA 2 : ${esc(SLOTS.analyse.nom)}. Elles seront chargées l’une après l’autre, jamais ensemble. ${runtimePresent ? 'Moteur local détecté.' : 'Le moteur d’exécution des modèles n’est pas encore fourni par cette PWA : l’interface est prête, mais l’analyse réelle attend le runtime local compatible.'}</p>
+    ${p.images.length ? `<div class="carte pad"><h2>Analyse locale</h2><p>IA 1 : ${esc(SLOTS.vision.nom)}. IA 2 : ${esc(SLOTS.analyse.nom)}. Elles seront chargées l’une après l’autre, jamais ensemble. ${runtimePresent ? 'Moteur GGUF local détecté.' : 'L’analyse réelle nécessite l’application Android avec le moteur GGUF intégré.'}</p>
       <button class="btn primaire grand" data-act="photo-analyser">Analyser ${p.images.length} vue${p.images.length > 1 ? 's' : ''} sur cet appareil</button></div>` : ''}
   </section>`;
 }

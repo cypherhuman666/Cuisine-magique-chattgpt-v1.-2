@@ -6,7 +6,7 @@ Première version (**tranche 1, version web**) du [dossier de conception v2.1](#
 
 | Module | Contenu |
 |---|---|
-| **Inventaire** (M03, M04) | **Photo de zone** : la photo est liée à un emplacement hiérarchique. Pipeline prévu pour deux modèles locaux séquentiels (Vision/OCR puis analyse), avec stub web de test ; aucune photo n’est envoyée à une API. La PWA ne contient pas encore le runtime natif ni les poids des modèles : l’exécution réelle nécessite l’adaptateur de la future coque native. Revue et validation humaines obligatoires (RG-20). Réconciliation par zone sans addition en double ; les produits absents sont seulement signalés. **Scanner un code-barres** : lecture locale caméra/photo/saisie ; recherche externe désactivée. Lots, mouvements append-only, comptage physique, solde calculé. |
+| **Inventaire** (M03, M04) | **Photo de zone** : la photo est liée à un emplacement hiérarchique. Dans l’APK Android arm64, llama.cpp exécute localement MiniCPM-V (Vision/OCR) puis Gemma (analyse), séquentiellement ; les images ne sont jamais envoyées à une API. Le runtime et les poids ne sont pas inclus dans la PWA web. Revue et validation humaines obligatoires (RG-20). Réconciliation par zone sans addition en double ; les produits absents sont seulement signalés. **Scanner un code-barres** : lecture locale caméra/photo/saisie ; recherche externe désactivée. Lots, mouvements append-only, comptage physique, solde calculé. |
 | **Recettes** (M05) | Brouillons, **versions figées** (immuables, avec empreinte SHA-256), **variantes**, sources, mise à l'échelle des portions, alertes d'allergènes selon les restrictions du foyer. |
 | **Cuisiner** (M06) | Pas-à-pas en gros caractères, minuteurs multiples avec alarme, écran maintenu allumé, reprise de session. La consommation du stock est **proposée puis validée** par vous, lot par lot (premier périmé, premier sorti). |
 | **Profil / foyer** (M01, M17) | Foyer, membres, restrictions (une préférence n'est jamais une allergie), sauvegarde et restauration par fichier, état du stockage, anonymisation, thème sombre/clair, taille de texte. |
@@ -55,9 +55,9 @@ Tous les chemins sont relatifs : l'application fonctionne sous `https://<compte>
 
 ## Construire l’APK Android
 
-Le workflow `.github/workflows/android.yml` compile la PWA dans une coque Android Capacitor et publie l’APK de débogage comme artefact **cuisine-magique-debug-apk** dans l’exécution du workflow (onglet **Actions**). Il se lance sur les pull requests, les pushes sur `main` et manuellement.
+Le workflow `.github/workflows/android.yml` compile la PWA dans une coque Android Capacitor, intègre llama.cpp pour `arm64-v8a` et publie l’APK de débogage comme artefact **cuisine-magique-debug-apk** dans l’exécution du workflow (onglet **Actions**). Il se lance sur les pull requests, les pushes sur `main` et manuellement.
 
-Cet APK embarque l’application web dans une WebView ; il ne constitue pas encore la coque native avec SQLCipher ni le runtime IA décrit dans les limites ci-dessous.
+Les modèles GGUF ne sont pas embarqués dans l’APK : installez-les depuis Profil. Le runtime natif est compilé avec l’APK, mais l’inférence réelle doit être vérifiée sur un appareil Android arm64 disposant de suffisamment de mémoire.
 
 ## Architecture
 
@@ -70,7 +70,7 @@ js/moteur-sqljs.js  adaptateur navigateur (SQLite WebAssembly) — futur adaptat
 js/persistance.js   sérialisation IndexedDB après chaque transaction, stockage persistant
 js/rules.js         règles déterministes (unités, portions, checksum) sans dépendance
 js/data.js          transactions T-01 à T-11 du dossier et requêtes
-js/ia-adaptateur.js pipeline local séquentiel IA Vision puis IA Analyse ; runtime natif injecté
+js/ia-adaptateur.js pipeline local séquentiel IA Vision puis IA Analyse ; pont Capacitor vers llama.cpp
 js/ia-photo.js      compatibilité de validation JSON, sans réseau ni API
 js/vue-*.js         écrans ; js/app.js routage et événements
 data/ingredients-base.json   ingrédients courants (insérés au premier lancement, pas une migration)
@@ -90,7 +90,7 @@ Ce qui **ne l'est pas encore** :
 - **Voix mains libres** : non implémentée dans cette version (dépend des navigateurs, à valider appareil par appareil).
 - Tests de coupure brutale (arrêt forcé pendant T-01, T-05, T-09), performances sur gros historiques, accessibilité complète (WCAG AA à auditer).
 - **Scan de code-barres** : la lecture par la caméra (API `BarcodeDetector`, Chrome Android) n'a pas pu être testée sur un vrai téléphone par mes soins ; la saisie du numéro, la proposition, la confirmation et le refus sont testés. La recherche externe Open Food Facts est désactivée. Les allergènes d'un produit scanné restent « inconnus » (rien n'est repris d'une base externe).
-- **Photo de placard** : règles, pipeline séquentiel et stub testés ; pas d'inférence réelle sur MiniCPM-V/Gemma dans la PWA. Dans l'APK Android, le bouton d'installation télécharge automatiquement le GGUF et son projecteur `mmproj`, vérifie les fichiers, puis les conserve sous `filesDir/models/<id>/` avec un manifeste persistant. Le contrôle d'état relit le disque au redémarrage. Cette coque ne contient pas encore de moteur d'inférence GGUF : l'installation des fichiers ne signifie donc pas que l'IA peut déjà analyser des photos. Les modèles configurés sont MiniCPM-V 4.7 1B et Gemma 4 E4B ; leurs liens directs et les dépôts de secours sont disponibles dans Profil.
+- **Photo de placard** : le pipeline web et le pont Android sont testés avec un runtime simulé. Dans l'APK Android, llama.cpp/mtmd charge le GGUF et le projecteur d'image de MiniCPM-V, puis Gemma pour structurer les observations. L'installation télécharge automatiquement les fichiers, les vérifie et les conserve sous `filesDir/models/<id>/` avec un manifeste persistant relu au redémarrage. L'inférence sur de vrais modèles et les performances n'ont pas encore été vérifiées sur un téléphone ; elles dépendent de la RAM disponible. Les liens directs et dépôts sont dans Profil.
 - **Moteur SQLite WebAssembly** : le fichier `vendor/` est généré localement par `npm run vendor` après `npm install`. Aucun CDN n'est utilisé à l'exécution.
 - Pas d'IA locale, de laboratoire d'amélioration, de studio, de synchronisation ni de communauté : suite de la tranche 2 et tranches 3 à 5.
 
@@ -113,6 +113,6 @@ Depuis Inventaire → « Photographier mon placard », trois modes sont proposé
 - **Mini-vidéo** : sélection/prise en charge par le navigateur d’un fichier vidéo ; extraction locale d’un maximum de 8 vues espacées, puis rejet des vues presque identiques. Le fichier vidéo source n’est pas enregistré dans la base et son URL temporaire est libérée après extraction.
 - **Caméra en direct** : aperçu caméra via `getUserMedia` et capture manuelle d’images ; aucun modèle IA n’est exécuté en continu. L’accès caméra exige un contexte sécurisé (HTTPS ou localhost) et l’autorisation du navigateur.
 
-Les vues extraites sont des images locales transmises au même pipeline d’inventaire. La sélection des images n’identifie pas les aliments : la reconnaissance dépend du runtime IA local branché à l’application. À ce stade, le contrat d’orchestration IA et son stub de test existent, mais les poids et le runtime natif des modèles ne sont pas inclus dans cette PWA ; l’analyse réelle sur Pixel nécessite encore cette intégration.
+Les vues extraites sont des images locales transmises au même pipeline d’inventaire. La PWA web utilise seulement un stub de test ; l’inférence réelle requiert l’APK Android, les deux modèles installés et suffisamment de RAM.
 
 Tests des fonctions de sélection vidéo : `npm test` inclut `tests/capture-visuelle.test.mjs`.

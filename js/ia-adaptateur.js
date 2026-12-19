@@ -1,5 +1,5 @@
 // Orchestrateur local : les deux modèles ne sont jamais résidents simultanément.
-// Le runtime natif/WebGPU est injecté par la coque. Aucun appel réseau n'est effectué ici.
+// Le runtime Android llama.cpp est exposé par Capacitor. Aucun appel réseau d'inférence n'est effectué ici.
 export const SLOTS = {
   vision: {
     id: 'minicpm-v-4.7-1b', nom: 'MiniCPM-V 4.7 1B', taille: 'environ 1,8 Go (GGUF Q4_K_M + projecteur)', role: 'Vision / OCR brute',
@@ -20,14 +20,105 @@ const lire = (k) => globalThis.localStorage?.getItem(k) ?? memoire.get(k) ?? nul
 const ecrire = (k, v) => { if (globalThis.localStorage) globalThis.localStorage.setItem(k, v); else memoire.set(k, v); };
 let runtime = null;
 let gestionnaireNatif = null;
+let moteurNatif = null;
 export function definirRuntimeLocal(r) { runtime = r ?? null; }
-export function runtimeLocal() { return runtime ?? globalThis.CuisineMagiqueLocalAI ?? null; }
+export function runtimeLocal() { return runtime ?? globalThis.CuisineMagiqueLocalAI ?? runtimeAndroid(); }
 function installateurNatif() {
   const c = globalThis.Capacitor;
   if (!gestionnaireNatif && c?.isNativePlatform?.() && c.registerPlugin) {
     gestionnaireNatif = c.registerPlugin('LocalModelInstaller');
   }
   return gestionnaireNatif;
+}
+function runtimeAndroid() {
+  const c = globalThis.Capacitor;
+  if (!c?.isNativePlatform?.() || !c.registerPlugin) return null;
+  if (!moteurNatif) {
+    const plugin = c.registerPlugin('LocalModelInference');
+    moteurNatif = {
+      async load(id) { return plugin.load({ id }); },
+      async activate(id) { return plugin.load({ id }); },
+      async unload(id) { return plugin.unload({ id }); },
+      async isActive(id) { return (await plugin.status({ id })).active; },
+      async runVision(input) {
+        const articles = [];
+        for (const image of input.images) {
+          verifierAnnulation(input.signal);
+          const prompt = [
+            'Examine cette image de produits alimentaires. Décris uniquement ce qui est visible et lisible.',
+            input.instruction,
+            'Retourne uniquement un JSON de la forme {"articles":[{"libelle_brut":"nom observé","confiance_pm":0,"quantite_estimee":null,"unite_estimee":null,"texte_etiquette":null,"date_limite_lue":null}]}.',
+            'confiance_pm est un entier de 0 à 1000. Ne devine jamais les quantités ni dates illisibles.',
+            'Image : <__media__>',
+          ].join('\n');
+          const result = await plugin.runVision({ prompt, image: await imageBase64(image) });
+          verifierAnnulation(input.signal);
+          const parsed = lireJsonModele(result?.text);
+          const list = Array.isArray(parsed) ? parsed : parsed?.articles;
+          if (!Array.isArray(list)) throw new Error('L’IA Vision n’a pas retourné une liste JSON valide.');
+          articles.push(...list);
+        }
+        return { articles };
+      },
+      async runAnalysis(input) {
+        verifierAnnulation(input.signal);
+        const donnees = JSON.stringify({
+          observations_vision: input.vision,
+          stock_existant_dans_la_zone: input.stock,
+          ingredients_connus: input.ingredients,
+          zone: input.emplacementId,
+        });
+        const prompt = [
+          'Structure les produits observés pour un inventaire alimentaire. Retourne uniquement un JSON {"articles":[...]} avec nom, ingredient_connu, confiance_pm, quantite:{valeur,unite}, remarque, texte_etiquette et date_limite_lue.',
+          input.instruction,
+          'Déduplique les mêmes produits. Ne retourne pas un produit déjà présent dans le stock sauf si une nouvelle quantité est clairement visible. Utilise uniquement les unités piece, g, kg, ml, cl ou l. Les valeurs inconnues doivent être nulles.',
+          `Données locales : ${donnees}`,
+        ].join('\n');
+        if (prompt.length > 12000) throw new Error('Le stock et les observations sont trop volumineux pour être analysés en une fois.');
+        const result = await plugin.runAnalysis({ prompt });
+        verifierAnnulation(input.signal);
+        return lireJsonModele(result?.text);
+      },
+    };
+  }
+  return moteurNatif;
+}
+
+function verifierAnnulation(signal) {
+  if (signal?.aborted) throw new DOMException('Analyse annulée', 'AbortError');
+}
+
+async function imageBase64(image) {
+  if (typeof image === 'string') {
+    const encoded = image.startsWith('data:') ? image.slice(image.indexOf(',') + 1) : image;
+    if (!encoded) throw new Error('Image vide.');
+    return encoded;
+  }
+  if (!image?.arrayBuffer) throw new Error('Format d’image non pris en charge par le moteur Android.');
+  const bytes = new Uint8Array(await image.arrayBuffer());
+  if (!bytes.length) throw new Error('Image vide.');
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+  }
+  return btoa(binary);
+}
+
+function lireJsonModele(text) {
+  const source = String(text ?? '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+  try { return JSON.parse(source); } catch {
+    const debutObjet = source.indexOf('{');
+    const finObjet = source.lastIndexOf('}');
+    if (debutObjet >= 0 && finObjet > debutObjet) {
+      try { return JSON.parse(source.slice(debutObjet, finObjet + 1)); } catch { /* tente une liste JSON nue */ }
+    }
+    const debutListe = source.indexOf('[');
+    const finListe = source.lastIndexOf(']');
+    if (debutListe >= 0 && finListe > debutListe) {
+      try { return JSON.parse(source.slice(debutListe, finListe + 1)); } catch { /* réponse illisible */ }
+    }
+    throw new Error('La réponse du modèle local ne contient pas de JSON lisible.');
+  }
 }
 export function ecouterProgressionInstallation(callback) {
   const plugin = installateurNatif();
@@ -46,7 +137,7 @@ export async function statutModele(slot) {
   const natif = !r?.isInstalled && plugin?.status ? await plugin.status({ id }) : null;
   const installe = r?.isInstalled ? await r.isInstalled(id) : !!natif?.installed;
   const actif = r?.isActive ? await r.isActive(id) : false;
-  const inferenceDisponible = !!(r?.load && r?.unload && r?.runVision && r?.runAnalysis);
+  const inferenceDisponible = !!(r?.load && r?.activate && r?.unload && r?.runVision && r?.runAnalysis);
   return { id, installe, actif, disponible: !!r, inferenceDisponible };
 }
 export async function installerModele(slot, onProgress = () => {}) {
@@ -61,7 +152,7 @@ export async function installerModele(slot, onProgress = () => {}) {
 export async function activerModele(slot) {
   if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
   const r = runtimeLocal();
-  if (!r?.activate) throw new Error('Les fichiers sont installables, mais aucun moteur natif d’inférence GGUF n’est intégré à cette version.');
+  if (!r?.activate) throw new Error('Le moteur natif GGUF est indisponible. Ouvrez l’application Android compilée avec llama.cpp.');
   return r.activate(modeleConfigure(slot));
 }
 export async function desinstallerModele(slot) {
@@ -101,19 +192,21 @@ function validerAnalyse(data, vision) {
 
 /**
  * Contrat runtime : load(id), unload(id), runVision({images}), runAnalysis({vision,images,stock,ingredients}).
- * Images restent des objets Blob/DataURL locaux. L'IA ne reçoit jamais de clé ni de requête HTTP.
+ * Les images restent locales et sont converties en JPEG base64 uniquement pour le pont Capacitor.
+ * Aucune clé ni requête réseau n'est utilisée.
  */
 export async function analyserInventaireLocal({ images, stock, ingredients, emplacementId, signal, onEtape = () => {} }) {
   if (!emplacementId) throw new Error('Choisissez une zone de stockage avant de lancer la photo.');
   if (!Array.isArray(images) || !images.length) throw new Error('Ajoutez au moins une photo.');
   const r = runtimeLocal();
   if (!r?.load || !r?.unload || !r?.runVision || !r?.runAnalysis) {
-    throw new Error('Moteur IA local absent. La PWA ne télécharge ni n’exécute encore les poids des modèles ; installez la coque native avec son runtime IA.');
+    throw new Error('Moteur IA local absent. Installez l’application Android avec son runtime GGUF pour analyser les photos hors ligne.');
   }
   const visionId = modeleConfigure('vision');
   const analyseId = modeleConfigure('analyse');
   let brut;
   onEtape('chargement-vision');
+  verifierAnnulation(signal);
   await r.load(visionId, { signal });
   try {
     onEtape('vision-ocr');
@@ -123,6 +216,7 @@ export async function analyserInventaireLocal({ images, stock, ingredients, empl
   }
   if (signal?.aborted) throw new DOMException('Analyse annulée', 'AbortError');
   onEtape('chargement-analyse');
+  verifierAnnulation(signal);
   await r.load(analyseId, { signal });
   try {
     onEtape('analyse-structuration');

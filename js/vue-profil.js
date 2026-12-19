@@ -70,7 +70,7 @@ export async function vueProfil() {
 
     <h2>Mes IA (100 % locales)</h2>
     <div class="carte pad">
-      <p class="aide">Aucune clé API, aucun envoi de photo, aucun abonnement. Le runtime de la coque native doit fournir les fonctions de gestion et d'exécution des modèles. Les deux slots sont chargés séquentiellement : IA 1 est déchargée avant IA 2.</p>
+      <p class="aide">Aucune clé API, aucun envoi de photo, aucun abonnement. Dans l’application Android, les modèles GGUF sont exécutés localement par llama.cpp. Les deux slots sont chargés séquentiellement : IA 1 est déchargée avant IA 2.</p>
       ${slotsIA.map(({ slot, info, statut: st }) => `<article class="carte pad"><strong>${esc(info.role)}</strong><p>${esc(info.nom)} · ${esc(info.taille)}</p>
         <p class="meta">Modèle configuré : ${esc(modeleConfigure(slot))} · ${st.installe ? '<span class="ok">Fichiers GGUF installés et vérifiés</span>' : '<strong>Non installé</strong>'}</p>
         <p class="meta" data-ia-progress="${slot}" aria-live="polite"></p>
@@ -79,10 +79,10 @@ export async function vueProfil() {
           <a class="btn petit" data-ia-download="modele" href="${esc(info.urlModele)}" target="_blank" rel="noopener noreferrer">Télécharger le modèle</a>
           <a class="btn petit" data-ia-download="projecteur" href="${esc(info.urlProjecteur)}" target="_blank" rel="noopener noreferrer">Télécharger le projecteur</a>
           <a class="btn petit" data-ia-fallback href="${esc(info.urlDepot)}" target="_blank" rel="noopener noreferrer">Dépôt officiel / autres versions</a>
-          <button class="btn petit" data-act="pro-ia-activer" data-slot="${slot}" ${st.inferenceDisponible ? '' : 'disabled'}>Activer</button>
+          <button class="btn petit" data-act="pro-ia-activer" data-slot="${slot}" ${st.installe && st.inferenceDisponible ? '' : 'disabled'}>Activer</button>
           <button class="btn petit danger" data-act="pro-ia-desinstaller" data-slot="${slot}" ${st.installe ? '' : 'disabled'}>Désinstaller</button></div></article>`).join('')}
       <button class="btn petit" data-act="pro-ia-repli">Utiliser le même modèle IA 2 pour les deux slots</button>
-      <p class="meta">Dans l’application Android, l’installation télécharge les deux fichiers (modèle et « mmproj »), vérifie leur format et les conserve dans le stockage privé de l’application. La PWA ne peut pas les installer dans ce dossier. L’exécution reste indisponible tant qu’un moteur natif compatible avec ces modèles n’est pas intégré.</p>
+      <p class="meta">Dans Android, l’installation télécharge le modèle et son projecteur d’image, les vérifie et les conserve dans le stockage privé. L’inférence est exécutée hors ligne sur l’appareil ; la mémoire et la vitesse dépendent de celui-ci. La PWA ne peut pas accéder au moteur natif.</p>
     </div>
 
     <h2>Apparence</h2>
