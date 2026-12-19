@@ -53,6 +53,12 @@ npm run test:e2e   # parcours de l'interface dans Chromium (nécessite : npx pla
 
 Tous les chemins sont relatifs : l'application fonctionne sous `https://<compte>.github.io/<dépôt>/`.
 
+## Construire l’APK Android
+
+Le workflow `.github/workflows/android.yml` compile la PWA dans une coque Android Capacitor et publie l’APK de débogage comme artefact **cuisine-magique-debug-apk** dans l’exécution du workflow (onglet **Actions**). Il se lance sur les pull requests, les pushes sur `main` et manuellement.
+
+Cet APK embarque l’application web dans une WebView ; il ne constitue pas encore la coque native avec SQLCipher ni le runtime IA décrit dans les limites ci-dessous.
+
 ## Architecture
 
 ```
