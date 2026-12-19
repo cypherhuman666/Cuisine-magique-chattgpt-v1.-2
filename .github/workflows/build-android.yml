@@ -38,7 +38,7 @@ jobs:
           git -C /tmp/llama.cpp checkout 3e3b487943e5c9608533476ae7edf35f748074f8
 
       - name: Install dependencies, build web app, and prepare Android
-        run: npm ci && npm run build && npx cap add android && node scripts/prepare-android.mjs android /tmp/llama.cpp && npx cap sync android
+        run: npm ci && npm run vendor && npm run build && npx cap add android && node scripts/prepare-android.mjs android /tmp/llama.cpp && npx cap sync android
 
       - name: Compile debug APK
         run: ./gradlew assembleDebug --no-daemon --stacktrace

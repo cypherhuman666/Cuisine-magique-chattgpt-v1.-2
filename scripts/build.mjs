@@ -2,7 +2,7 @@
 // Le service worker reçoit un identifiant de version propre à chaque commit (cache renouvelé à chaque publication).
 import { rmSync, mkdirSync, cpSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 const root = new URL('../', import.meta.url);
-for (const f of ['vendor/sql-wasm.js', 'vendor/sql-wasm.wasm']) {
+for (const f of ['vendor/sql-wasm.js', 'vendor/sql-wasm.wasm', 'vendor/capacitor.js']) {
   if (!existsSync(new URL(f, root))) {
     console.error(`Publication interrompue : ${f} est absent. Exécutez « npm install » puis « npm run vendor » avant le build.`);
     process.exit(1);

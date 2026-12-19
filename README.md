@@ -19,11 +19,11 @@ Prérequis : Node.js 22.5 ou plus.
 
 ```bash
 npm install
-npm run vendor     # copie SQLite WebAssembly dans vendor/ (fonctionnement 100 % hors ligne)
+npm run vendor     # copie SQLite WebAssembly et le runtime Capacitor dans vendor/
 npm start          # http://localhost:8080
 ```
 
-`npm run vendor` copie SQLite WebAssembly dans `vendor/`. Le moteur navigateur ne contacte aucun CDN : cette étape est obligatoire avant le premier lancement ou la construction de la PWA.
+`npm run vendor` copie SQLite WebAssembly et le runtime JavaScript Capacitor dans `vendor/`. Le moteur navigateur ne contacte aucun CDN : cette étape est obligatoire avant le premier lancement ou la construction de la PWA.
 
 ## Tests
 

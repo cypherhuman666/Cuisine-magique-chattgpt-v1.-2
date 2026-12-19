@@ -7,7 +7,7 @@ const COQUE = [
   'js/ia-photo.js', 'js/ia-adaptateur.js', 'js/reglages-ia.js', 'js/openfoodfacts.js', 'js/rules.js', 'js/ui.js', 'js/uuid.js', 'js/vue-cuisine.js', 'js/vue-inventaire.js', 'js/vue-profil.js', 'js/vue-recettes.js', 'js/vue-photo.js', 'js/vue-scan.js', 'js/capture-visuelle.js',
   'migrations/001_referentiels.sql', 'migrations/002_recettes.sql', 'migrations/003_inventaire.sql', 'migrations/004_cuisine.sql', 'migrations/005_photo_zones_ia_locale.sql',
   'data/ingredients-base.json', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
-  'vendor/sql-wasm.js', 'vendor/sql-wasm.wasm',
+  'vendor/sql-wasm.js', 'vendor/sql-wasm.wasm', 'vendor/capacitor.js',
 ];
 
 self.addEventListener('install', (e) => {
