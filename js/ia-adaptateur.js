@@ -1,20 +1,52 @@
-// Orchestrateur local : les deux modèles ne sont jamais résidents simultanément.
-// Le runtime Android llama.cpp est exposé par Capacitor. Aucun appel réseau d'inférence n'est effectué ici.
-export const SLOTS = {
-  vision: {
-    id: 'minicpm-v-4.7-1b', nom: 'MiniCPM-V 4.7 1B', taille: 'environ 1,8 Go (GGUF Q4_K_M + projecteur)', role: 'Vision / OCR brute',
-    urlDepot: 'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf',
-    urlModele: 'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/MiniCPM-V-4_7-1B-Q4_K_M.gguf?download=true',
-    urlProjecteur: 'https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true',
+// Les profils sont des recommandations matérielles, pas des accélérations TPU/GPU.
+export const AI_MODELS = {
+  qwen35_4b: {
+    id: 'qwen35-4b',
+    name: 'Qwen3.5 4B Q4_K_M + mmproj F16',
+    modelFile: 'Qwen3.5-4B-Q4_K_M.gguf',
+    modelUrl: 'https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf?download=true',
+    projectorFile: 'mmproj-F16.gguf',
+    projectorUrl: 'https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/mmproj-F16.gguf?download=true',
+    modelBytes: 2740937888,
+    projectorBytes: 672423616,
+    ramMinGb: 8,
+    nCtx: 2048,
+    nBatch: 256,
+    nUbatch: 128,
   },
-  analyse: {
-    id: 'gemma-4-e2b', nom: 'Gemma 4 E2B', taille: 'environ 3,4 Go (GGUF Q4_0 + projecteur Q8_0)', role: 'Analyse / structuration',
-    urlDepot: 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF',
-    urlModele: 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf?download=true',
-    urlProjecteur: 'https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf?download=true',
+  qwen35_2b: {
+    id: 'qwen35-2b',
+    name: 'Qwen3.5 2B Q4_K_M + mmproj F16',
+    modelFile: 'Qwen3.5-2B-Q4_K_M.gguf',
+    modelUrl: 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf?download=true',
+    projectorFile: 'mmproj-F16.gguf',
+    projectorUrl: 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/mmproj-F16.gguf?download=true',
+    modelBytes: 1280835840,
+    projectorBytes: 668227264,
+    ramMinGb: 6,
+    nCtx: 1536,
+    nBatch: 128,
+    nUbatch: 128,
   },
 };
-const CLE = 'cm:ia-locale:';
+
+const PROFILE_ID_KEY = 'cm:ia:profil-materiel';
+export const AI_PROFILES = [
+  { id: 'pixel-10-pro', name: 'Pixel 10 Pro', hardware: 'Google Tensor · haut de gamme', modelId: 'qwen35-4b', available: true, note: 'Exécution CPU dans cette version : aucune accélération TPU/Tensor.' },
+  { id: 'samsung-snapdragon', name: 'Samsung haut de gamme', hardware: 'Snapdragon · haut de gamme', modelId: 'qwen35-4b', available: true, note: 'Exécution CPU dans cette version : aucune accélération Qualcomm.' },
+  { id: 'android-standard', name: 'Android standard / basique', hardware: 'Téléphone Android courant', modelId: 'qwen35-2b', available: true, note: 'Profil léger, exécution CPU.' },
+  { id: 'iphone-apple-silicon', name: 'iPhone', hardware: 'Apple Silicon', modelId: 'qwen35-4b', available: false, note: 'Information seulement : ce dépôt ne contient pas encore de plugin natif iOS.' },
+];
+
+export const ARCHIVED_MODELS = [
+  { id: 'minicpm-v-4.7-1b', name: 'MiniCPM-V 4.7 1B', disk: 'environ 1,8 Go', ram: '12–16 Go', warning: true },
+  { id: 'gemma-4-e4b', name: 'Gemma 4 E4B', disk: 'environ 5,6 Go', ram: '12–16 Go', warning: true },
+];
+
+export const SLOTS = {
+  vision: { id: AI_MODELS.qwen35_4b.id, nom: 'Qwen3.5', taille: 'Modèle local multimodal', role: 'Vision / OCR' },
+  analyse: { id: AI_MODELS.qwen35_4b.id, nom: 'Qwen3.5', taille: 'Modèle local multimodal', role: 'Analyse / structuration' },
+};
 const memoire = new Map();
 const lire = (k) => globalThis.localStorage?.getItem(k) ?? memoire.get(k) ?? null;
 const ecrire = (k, v) => { if (globalThis.localStorage) globalThis.localStorage.setItem(k, v); else memoire.set(k, v); };
@@ -44,8 +76,14 @@ function runtimeAndroid() {
   if (!moteurNatif) {
     const plugin = c.registerPlugin('LocalModelInference');
     moteurNatif = {
-      async load(id) { return plugin.load({ id }); },
-      async activate(id) { return plugin.load({ id }); },
+      async load(id, params = {}) {
+        const { signal: _signal, ...modelParams } = params;
+        return plugin.load({ id, ...paramsPourModele(id), ...modelParams });
+      },
+      async activate(id, params = {}) {
+        const { signal: _signal, ...modelParams } = params;
+        return plugin.load({ id, ...paramsPourModele(id), ...modelParams });
+      },
       async unload(id) { return plugin.unload({ id }); },
       async isActive(id) { return (await plugin.status({ id })).active; },
       async runVision(input) {
@@ -158,18 +196,60 @@ export async function checkModelsStatus() {
   }
 }
 export function modeleConfigure(slot) {
-  const configured = lire(CLE + slot);
-  if (slot === 'analyse' && configured === 'gemma-4-e4b') return SLOTS.analyse.id;
-  return configured || SLOTS[slot]?.id;
+  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  return modeleActif();
 }
 export function configurerModele(slot, id) {
   if (!SLOTS[slot] || typeof id !== 'string' || !id.trim()) throw new Error('Configuration de modèle invalide.');
-  ecrire(CLE + slot, id.trim());
+  const model = Object.values(AI_MODELS).find((candidate) => candidate.id === id.trim());
+  if (model) {
+    const profile = AI_PROFILES.find((candidate) => candidate.available && candidate.modelId === model.id);
+    if (!profile) throw new Error('Aucun profil Android disponible pour ce modèle.');
+    definirProfilIA(profile.id);
+    return;
+  }
+  if (id === 'gemma-4-e4b' || id === 'gemma-4-e2b' || id === 'minicpm-v-4.7-1b') {
+    definirProfilIA('android-standard');
+    return;
+  }
+  throw new Error('Modèle IA non pris en charge.');
 }
+
+export function profilIA() {
+  const saved = lire(PROFILE_ID_KEY);
+  return AI_PROFILES.find((profile) => profile.id === saved) ?? AI_PROFILES.find((profile) => profile.id === 'android-standard');
+}
+
+export function definirProfilIA(id) {
+  const profile = AI_PROFILES.find((candidate) => candidate.id === id);
+  if (!profile) throw new Error('Profil matériel IA invalide.');
+  ecrire(PROFILE_ID_KEY, profile.id);
+}
+
+export function modeleActif() {
+  return profilIA().modelId;
+}
+
+export function modeleInfo(id = modeleActif()) {
+  return Object.values(AI_MODELS).find((model) => model.id === id) ?? null;
+}
+
+export function paramsPourModele(id = modeleActif()) {
+  const model = modeleInfo(id);
+  if (!model) throw new Error('Modèle GGUF inconnu.');
+  return { nCtx: model.nCtx, nBatch: model.nBatch, nUbatch: model.nUbatch };
+}
+
+function modelIdPour(slotOuModele) {
+  if (Object.values(AI_MODELS).some((model) => model.id === slotOuModele)) return slotOuModele;
+  if (ARCHIVED_MODELS.some((model) => model.id === slotOuModele)) return slotOuModele;
+  if (!SLOTS[slotOuModele]) throw new Error('Modèle IA invalide.');
+  return modeleActif();
+}
+
 export async function statutModele(slot) {
-  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const id = modelIdPour(slot);
   const r = runtimeLocal();
-  const id = modeleConfigure(slot);
   const manager = gestionnaireModeles();
   const modelStatus = manager?.checkModelsStatus ? (await manager.checkModelsStatus())?.slots?.[id] : null;
   const plugin = installateurNatif();
@@ -180,15 +260,16 @@ export async function statutModele(slot) {
   return { id, installe, actif, pret: !!natif?.ready, disponible: !!r, inferenceDisponible };
 }
 export async function installerModele(slot, onProgress = () => {}) {
-  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const id = modelIdPour(slot);
+  if (!modeleInfo(id)) throw new Error('Ce modèle est archivé et n’est pas proposé à l’installation.');
   const r = runtimeLocal();
-  const id = modeleConfigure(slot);
   if (r?.install) return r.install(id, onProgress);
   const manager = gestionnaireModeles();
   if (manager?.downloadModel) {
-    const config = SLOTS[slot];
-    await manager.downloadModel({ slot: id, url: config.urlModele, expectedSize: 0 });
-    await manager.downloadModel({ slot: id, url: config.urlProjecteur, expectedSize: 0 });
+    const config = modeleInfo(id);
+    if (!config) throw new Error('Modèle GGUF inconnu.');
+    await manager.downloadModel({ slot: id, url: config.modelUrl, expectedSize: config.modelBytes });
+    await manager.downloadModel({ slot: id, url: config.projectorUrl, expectedSize: config.projectorBytes });
     return manager.checkModelsStatus();
   }
   const plugin = installateurNatif();
@@ -196,10 +277,10 @@ export async function installerModele(slot, onProgress = () => {}) {
   return plugin.install({ id });
 }
 export async function importerModeleDepuisFichiers(slot) {
-  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const id = modelIdPour(slot);
+  if (!modeleInfo(id)) throw new Error('Ce modèle est archivé et ne peut pas être importé.');
   const manager = gestionnaireModeles();
   if (manager?.selectModelDocument && manager?.importModelFromUri) {
-    const id = modeleConfigure(slot);
     for (let index = 0; index < 2; index++) {
       const selection = await manager.selectModelDocument({ slot: id });
       if (selection?.cancelled) return selection;
@@ -210,13 +291,14 @@ export async function importerModeleDepuisFichiers(slot) {
   }
   const plugin = installateurNatif();
   if (!plugin?.importFromFiles) throw new Error('L’import des modèles depuis les fichiers est disponible uniquement dans l’application Android.');
-  return plugin.importFromFiles({ id: modeleConfigure(slot) });
+  return plugin.importFromFiles({ id });
 }
 export async function runSequentialCheck(slot) {
-  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const id = modelIdPour(slot);
+  if (!modeleInfo(id)) throw new Error('Ce modèle est archivé et ne peut pas être testé.');
   const manager = gestionnaireModeles();
   if (!manager?.runSequentialCheck) throw new Error('Le test natif des modèles est disponible uniquement dans l’application Android mise à jour.');
-  return manager.runSequentialCheck({ slot: modeleConfigure(slot) });
+  return manager.runSequentialCheck({ slot: id });
 }
 export async function cancelSequentialCheck() {
   const manager = gestionnaireModeles();
@@ -224,16 +306,18 @@ export async function cancelSequentialCheck() {
   return manager.cancelSequentialCheck();
 }
 export async function activerModele(slot) {
-  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const id = modelIdPour(slot);
+  if (!modeleInfo(id)) throw new Error('Ce modèle est archivé et n’est plus exécutable.');
   const r = runtimeLocal();
   if (!r?.activate) throw new Error('Le moteur natif GGUF est indisponible. Ouvrez l’application Android compilée avec llama.cpp.');
-  return r.activate(modeleConfigure(slot));
+  return r.activate(id, paramsPourModele(id));
 }
 export async function desinstallerModele(slot) {
-  if (!SLOTS[slot]) throw new Error('Slot IA invalide.');
+  const id = modelIdPour(slot);
   const r = runtimeLocal();
-  const id = modeleConfigure(slot);
   if (r?.uninstall) return r.uninstall(id);
+  const manager = gestionnaireModeles();
+  if (manager?.uninstallModel) return manager.uninstallModel({ slot: id });
   const plugin = installateurNatif();
   if (!plugin?.uninstall) throw new Error('La suppression native des modèles est disponible uniquement dans la coque Android.');
   return plugin.uninstall({ id });
@@ -276,28 +360,21 @@ export async function analyserInventaireLocal({ images, stock, ingredients, empl
   if (!r?.load || !r?.unload || !r?.runVision || !r?.runAnalysis) {
     throw new Error('Moteur IA local absent. Installez l’application Android avec son runtime GGUF pour analyser les photos hors ligne.');
   }
-  const visionId = modeleConfigure('vision');
-  const analyseId = modeleConfigure('analyse');
+  const modelId = modeleActif();
+  const params = paramsPourModele(modelId);
   let brut;
-  onEtape('chargement-vision');
+  onEtape('chargement-modele');
   verifierAnnulation(signal);
-  await r.load(visionId, { signal });
+  await r.load(modelId, { ...params, ...(signal ? { signal } : {}) });
   try {
     onEtape('vision-ocr');
     brut = validerVision(await r.runVision({ images, emplacementId, signal, schema: 'cm.vision.v1', instruction: 'Ne décris que les éléments réellement visibles. N’invente jamais le contenu opaque ou caché.' }));
-  } finally {
-    await r.unload(visionId);
-  }
-  if (signal?.aborted) throw new DOMException('Analyse annulée', 'AbortError');
-  onEtape('chargement-analyse');
-  verifierAnnulation(signal);
-  await r.load(analyseId, { signal });
-  try {
+    if (signal?.aborted) throw new DOMException('Analyse annulée', 'AbortError');
     onEtape('analyse-structuration');
     const resultat = await r.runAnalysis({ vision: brut, images, stock, ingredients, emplacementId, signal, schema: 'cm.inventory.v1', instruction: 'Déduplique avec le stock fourni. Ne crée jamais de quantité si elle est inconnue. Signale les incertitudes.' });
     return { vision: brut, articles: validerAnalyse(resultat, brut), emplacementId };
   } finally {
-    await r.unload(analyseId);
+    await r.unload(modelId);
   }
 }
 
@@ -307,7 +384,7 @@ export function creerRuntimeStub({ vision = [], analyse = null } = {}) {
   let charge = null;
   return {
     journal,
-    async load(id) { if (charge) throw new Error('Deux modèles ne peuvent pas être chargés simultanément.'); charge = id; journal.push(['load', id]); },
+    async load(id, params) { if (charge) throw new Error('Deux modèles ne peuvent pas être chargés simultanément.'); charge = id; journal.push(['load', id, params]); },
     async unload(id) { if (charge !== id) throw new Error('Déchargement du mauvais modèle.'); journal.push(['unload', id]); charge = null; },
     async runVision() { if (!charge) throw new Error('Aucun modèle chargé.'); return vision; },
     async runAnalysis(input) { if (!charge) throw new Error('Aucun modèle chargé.'); return analyse ?? { articles: input.vision.map((x) => ({ nom: x.libelle_brut, confiance_pm: x.confiance_pm })) }; },

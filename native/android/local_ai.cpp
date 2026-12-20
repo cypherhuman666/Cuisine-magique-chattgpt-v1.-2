@@ -12,15 +12,16 @@
 #include <vector>
 
 #include "chat.h"
+#include "gguf.h"
 #include "llama.h"
 #include "mtmd-helper.h"
 #include "mtmd.h"
 
 namespace {
 
-constexpr int32_t kContextSize = 2048;
-constexpr int32_t kBatchSize = 128;
 constexpr int32_t kMaxGenerationTokens = 1024;
+constexpr int32_t kMaxContextSize = 8192;
+constexpr int32_t kMaxBatchSize = 512;
 
 std::mutex g_mutex;
 std::atomic<bool> g_cancel_load{false};
@@ -29,6 +30,7 @@ llama_model * g_model = nullptr;
 llama_context * g_context = nullptr;
 mtmd_context * g_vision = nullptr;
 common_chat_templates_ptr g_templates;
+int32_t g_n_batch = 128;
 
 bool continue_loading(float, void *) {
     return !g_cancel_load.load(std::memory_order_relaxed);
@@ -104,9 +106,26 @@ std::vector<llama_token> tokenize(const std::string & prompt) {
     return tokens;
 }
 
+std::string read_architecture(const std::string & path) {
+    gguf_init_params params{};
+    params.no_alloc = true;
+    gguf_context * metadata = gguf_init_from_file(path.c_str(), params);
+    if (metadata == nullptr) throw std::runtime_error("En-tête GGUF illisible : " + path);
+    const int64_t key = gguf_find_key(metadata, "general.architecture");
+    if (key < 0 || gguf_get_kv_type(metadata, key) != GGUF_TYPE_STRING) {
+        gguf_free(metadata);
+        throw std::runtime_error("La clé GGUF general.architecture est absente ou invalide.");
+    }
+    const char * value = gguf_get_val_str(metadata, key);
+    const std::string architecture = value == nullptr ? "" : value;
+    gguf_free(metadata);
+    if (architecture.empty()) throw std::runtime_error("L’architecture du modèle GGUF est vide.");
+    return architecture;
+}
+
 void decode_tokens(const std::vector<llama_token> & tokens, llama_pos start_pos) {
-    for (size_t offset = 0; offset < tokens.size(); offset += kBatchSize) {
-        const int32_t count = static_cast<int32_t>(std::min<size_t>(kBatchSize, tokens.size() - offset));
+    for (size_t offset = 0; offset < tokens.size(); offset += static_cast<size_t>(g_n_batch)) {
+        const int32_t count = static_cast<int32_t>(std::min<size_t>(static_cast<size_t>(g_n_batch), tokens.size() - offset));
         llama_batch batch = llama_batch_init(count, 0, 1);
         batch.n_tokens = count;
         for (int32_t i = 0; i < count; ++i) {
@@ -181,7 +200,7 @@ std::string infer_text(const std::string & content, int32_t max_tokens) {
     if (g_model == nullptr || g_context == nullptr) throw std::runtime_error("Aucun modèle n’est chargé.");
     llama_memory_clear(llama_get_memory(g_context), true);
     const std::vector<llama_token> tokens = tokenize(format_prompt(content));
-    if (tokens.size() + static_cast<size_t>(max_tokens) >= kContextSize) {
+    if (tokens.size() + static_cast<size_t>(max_tokens) >= static_cast<size_t>(llama_n_ctx(g_context))) {
         throw std::runtime_error("Le texte fourni est trop long pour le modèle.");
     }
     decode_tokens(tokens, 0);
@@ -235,7 +254,7 @@ std::string infer_vision(const std::string & content, const unsigned char * imag
     stage_start = std::chrono::steady_clock::now();
     report_stage(env, listener, "Étape 6/7 : encodage visuel et évaluation du prompt en cours.");
     const int32_t evaluated = mtmd_helper_eval_chunks(g_vision, g_context, chunks.get(), 0, 0,
-                                                       kBatchSize, true, &n_past);
+                                                       g_n_batch, true, &n_past);
     if (g_cancel_load.load(std::memory_order_relaxed)) throw std::runtime_error("Test natif annulé pendant l’encodage visuel.");
     if (evaluated != 0) throw std::runtime_error("Évaluation des images impossible.");
     const auto encoded_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -261,13 +280,25 @@ void throw_java(JNIEnv * env, const std::string & message) {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_fr_cuisinemagique_app_nativeai_NativeLlama_load(
-    JNIEnv * env, jclass, jstring model_path, jstring projector_path) {
+    JNIEnv * env, jclass, jstring model_path, jstring projector_path, jstring expected_architecture,
+    jint n_ctx, jint n_batch, jint n_ubatch) {
     std::lock_guard<std::mutex> lock(g_mutex);
     try {
         const std::string model_file = from_java(env, model_path);
         const std::string projector_file = from_java(env, projector_path);
+        const std::string expected_arch = from_java(env, expected_architecture);
         if (model_file.empty()) throw std::runtime_error("Chemin GGUF du modèle absent.");
+        if (n_ctx <= 0 || n_ctx > kMaxContextSize || n_batch <= 0 || n_batch > kMaxBatchSize
+            || n_ubatch <= 0 || n_ubatch > n_batch || n_batch > n_ctx) {
+            throw std::runtime_error("Configuration invalide : n_ctx, n_batch et n_ubatch doivent être explicites et cohérents.");
+        }
+        const std::string actual_arch = read_architecture(model_file);
+        if (!expected_arch.empty() && actual_arch != expected_arch) {
+            throw std::runtime_error("Architecture GGUF incompatible : « " + actual_arch +
+                " »; « " + expected_arch + " » était attendue.");
+        }
         free_runtime();
+        g_n_batch = n_batch;
         std::call_once(g_backend_once, [] { llama_backend_init(); });
         llama_model_params model_params = llama_model_default_params();
         model_params.n_gpu_layers = 0;
@@ -275,15 +306,18 @@ Java_fr_cuisinemagique_app_nativeai_NativeLlama_load(
         g_model = llama_model_load_from_file(model_file.c_str(), model_params);
         if (g_model == nullptr) {
             if (g_cancel_load.load(std::memory_order_relaxed)) throw std::runtime_error("Chargement du GGUF annulé.");
+            if (actual_arch == "qwen35") {
+                throw std::runtime_error("L’en-tête annonce qwen35, mais la révision llama.cpp intégrée n’a pas pu charger cette architecture.");
+            }
             throw std::runtime_error("llama.cpp n’a pas pu charger le GGUF.");
         }
 
         const unsigned int cpu_count = std::max(2u, std::thread::hardware_concurrency());
         const int threads = static_cast<int>(std::min(4u, cpu_count - 1));
         llama_context_params context_params = llama_context_default_params();
-        context_params.n_ctx = kContextSize;
-        context_params.n_batch = kBatchSize;
-        context_params.n_ubatch = kBatchSize;
+        context_params.n_ctx = static_cast<uint32_t>(n_ctx);
+        context_params.n_batch = static_cast<uint32_t>(n_batch);
+        context_params.n_ubatch = static_cast<uint32_t>(n_ubatch);
         context_params.n_threads = threads;
         context_params.n_threads_batch = threads;
         g_context = llama_init_from_model(g_model, context_params);

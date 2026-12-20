@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.util.Base64;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -14,6 +15,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -25,6 +27,8 @@ public class LocalModelInferencePlugin extends Plugin {
 
     static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
     private static final String VISION_ID = "minicpm-v-4.7-1b";
+    private static final String QWEN_4B_ID = "qwen35-4b";
+    private static final String QWEN_2B_ID = "qwen35-2b";
     private static final long EXTRA_RAM_BYTES = 1024L * 1024L * 1024L;
     private static volatile String activeId;
 
@@ -62,7 +66,9 @@ public class LocalModelInferencePlugin extends Plugin {
                 }
 
                 NativeLlama.resetLoadCancellation();
-                String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath());
+                String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath(),
+                    expectedArchitecture(id), call.getInt("nCtx", contextSize(id)),
+                    call.getInt("nBatch", batchSize(id)), call.getInt("nUbatch", ubatchSize(id)));
                 if (error != null && !error.isEmpty()) throw new IOException(error);
                 activeId = id;
                 JSObject result = new JSObject();
@@ -93,8 +99,8 @@ public class LocalModelInferencePlugin extends Plugin {
     public void runVision(PluginCall call) {
         String prompt = call.getString("prompt");
         String encodedImage = call.getString("image");
-        if (!VISION_ID.equals(activeId)) {
-            call.reject("Chargez MiniCPM-V avant l’analyse d’image.");
+        if (!isVisionModel(activeId)) {
+            call.reject("Chargez un modèle multimodal avant l’analyse d’image.");
             return;
         }
         if (prompt == null || encodedImage == null) {
@@ -120,7 +126,8 @@ public class LocalModelInferencePlugin extends Plugin {
     }
 
     static void runCheck(Context context, String id, File model, File projector,
-            java.util.concurrent.atomic.AtomicBoolean cancelled, CheckProgress progress) throws IOException {
+            java.util.concurrent.atomic.AtomicBoolean cancelled, CheckProgress progress,
+            int nCtx, int nBatch, int nUbatch) throws IOException {
         if (cancelled.get()) throw new IOException("Test natif annulé.");
         activeId = null;
         NativeLlama.unload();
@@ -128,6 +135,10 @@ public class LocalModelInferencePlugin extends Plugin {
         if (manager == null) throw new IOException("Impossible de vérifier la mémoire disponible de l’appareil.");
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         manager.getMemoryInfo(memory);
+        if (memory.totalMem < minimumRamGb(id) * 1024L * 1024L * 1024L) {
+            throw new IOException("Ce modèle recommande au moins " + minimumRamGb(id) +
+                " Go de RAM totale. Choisissez le profil Android standard si l’appareil a moins de mémoire.");
+        }
         if (memory.availMem < model.length() + projector.length() + EXTRA_RAM_BYTES) {
             throw new IOException("Mémoire vive insuffisante pour exécuter ce modèle sur cet appareil.");
         }
@@ -137,25 +148,34 @@ public class LocalModelInferencePlugin extends Plugin {
         NativeLlama.resetLoadCancellation();
         checkCancelled(cancelled);
         report(progress, "Chargement du modèle GGUF et de son projecteur…");
-        ensureLoaded(NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath()));
+        ensureLoaded(NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath(),
+            expectedArchitecture(id), nCtx, nBatch, nUbatch));
         activeId = id;
         try {
-            if (VISION_ID.equals(id)) {
+            if (isVisionModel(id)) {
                 Bitmap bitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888);
                 Canvas canvas = new Canvas(bitmap);
                 canvas.drawColor(Color.WHITE);
+                Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                paint.setColor(Color.BLACK);
+                paint.setTextSize(64f);
+                paint.setTextAlign(Paint.Align.CENTER);
+                canvas.drawText("TEST", 112f, 132f, paint);
                 ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                 if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)) {
+                    bitmap.recycle();
                     throw new IOException("Création de l’image de test impossible.");
                 }
                 bitmap.recycle();
+                report(progress, "Test fonctionnel : reconnaissance du mot dans l’image…");
                 String result = NativeLlama.generateVision(
-                    "Décris brièvement cette image de test. Image : <__media__>", bytes.toByteArray(), 16);
-                if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
-            } else {
-                String result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
-                if (result == null || result.trim().isEmpty()) throw new IOException("Le modèle n’a produit aucune réponse.");
+                    "Lis le mot écrit au centre de l’image. Réponds uniquement par ce mot. Image : <__media__>",
+                    bytes.toByteArray(), 16);
+                ensureTestOutput(result, "TEST", id + " n’a pas reconnu le mot de test.");
             }
+            report(progress, "Test fonctionnel : génération de texte…");
+            String result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
+            ensureTestOutput(result, "TEST", id + " n’a pas produit la réponse de test attendue.");
         } finally {
             NativeLlama.unload();
             activeId = null;
@@ -164,6 +184,37 @@ public class LocalModelInferencePlugin extends Plugin {
 
     private static void ensureLoaded(String error) throws IOException {
         if (error != null && !error.isEmpty()) throw new IOException(error);
+    }
+
+    private static void ensureTestOutput(String result, String expected, String error) throws IOException {
+        if (result == null || !result.toUpperCase(Locale.ROOT).contains(expected)) {
+            throw new IOException(error);
+        }
+    }
+
+    private static boolean isVisionModel(String id) {
+        return VISION_ID.equals(id) || QWEN_4B_ID.equals(id) || QWEN_2B_ID.equals(id)
+            || "gemma-4-e2b".equals(id) || "gemma-4-e4b".equals(id);
+    }
+
+    private static int contextSize(String id) {
+        return QWEN_2B_ID.equals(id) ? 1536 : "gemma-4-e4b".equals(id) ? 4096 : 2048;
+    }
+
+    private static int batchSize(String id) {
+        return QWEN_4B_ID.equals(id) ? 256 : 128;
+    }
+
+    private static int ubatchSize(String id) {
+        return 128;
+    }
+
+    private static int minimumRamGb(String id) {
+        return QWEN_4B_ID.equals(id) ? 8 : QWEN_2B_ID.equals(id) ? 6 : "gemma-4-e4b".equals(id) ? 12 : 8;
+    }
+
+    private static String expectedArchitecture(String id) {
+        return QWEN_4B_ID.equals(id) || QWEN_2B_ID.equals(id) ? "qwen35" : "";
     }
 
     private static void checkCancelled(java.util.concurrent.atomic.AtomicBoolean cancelled) throws IOException {
@@ -198,17 +249,28 @@ public class LocalModelInferencePlugin extends Plugin {
     }
 
     private File modelFile(String id) {
-        if (!VISION_ID.equals(id) && !"gemma-4-e2b".equals(id)) return null;
-        String name = VISION_ID.equals(id) ? "MiniCPM-V-4_7-1B-Q4_K_M.gguf" : "gemma-4-E2B-it-Q4_0.gguf";
+        String name;
+        if (VISION_ID.equals(id)) name = "MiniCPM-V-4_7-1B-Q4_K_M.gguf";
+        else if (QWEN_4B_ID.equals(id)) name = "Qwen3.5-4B-Q4_K_M.gguf";
+        else if (QWEN_2B_ID.equals(id)) name = "Qwen3.5-2B-Q4_K_M.gguf";
+        else if ("gemma-4-e2b".equals(id)) name = "gemma-4-E2B-it-Q4_0.gguf";
+        else if ("gemma-4-e4b".equals(id)) name = "gemma-4-E4B-it-Q4_0.gguf";
+        else return null;
         return new File(new File(getContext().getFilesDir(), "models/" + id), name);
     }
 
     private File projectorFile(String id) {
+        if (QWEN_4B_ID.equals(id) || QWEN_2B_ID.equals(id)) {
+            return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-F16.gguf");
+        }
         if (VISION_ID.equals(id)) {
             return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-model-f16.gguf");
         }
         if ("gemma-4-e2b".equals(id)) {
             return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-gemma-4-E2B-it-Q8_0.gguf");
+        }
+        if ("gemma-4-e4b".equals(id)) {
+            return new File(new File(getContext().getFilesDir(), "models/" + id), "mmproj-gemma-4-E4B-it-BF16.gguf");
         }
         return null;
     }
