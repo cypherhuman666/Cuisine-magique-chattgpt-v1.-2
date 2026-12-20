@@ -45,10 +45,21 @@ public class LocalModelInferencePlugin extends Plugin {
     @PluginMethod
     public void load(PluginCall call) {
         String id = call.getString("id");
+        if (!QWEN_4B_ID.equals(id) && !QWEN_2B_ID.equals(id)) {
+            call.reject("Seuls les profils Qwen3.5 actifs peuvent être chargés; les modèles archivés sont bloqués.");
+            return;
+        }
         File model = modelFile(id);
         File projector = projectorFile(id);
         if (model == null || !model.isFile() || projector == null || !projector.isFile()) {
             call.reject("Installez et vérifiez d’abord les deux fichiers GGUF de ce modèle.");
+            return;
+        }
+        int nCtx = call.getInt("nCtx", contextSize(id));
+        int nBatch = call.getInt("nBatch", batchSize(id));
+        int nUbatch = call.getInt("nUbatch", ubatchSize(id));
+        if (nCtx != contextSize(id) || nBatch != batchSize(id) || nUbatch != ubatchSize(id)) {
+            call.reject("Les paramètres llama.cpp ne correspondent pas au profil actif " + id + ".");
             return;
         }
 
@@ -67,8 +78,7 @@ public class LocalModelInferencePlugin extends Plugin {
 
                 NativeLlama.resetLoadCancellation();
                 String error = NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath(),
-                    expectedArchitecture(id), call.getInt("nCtx", contextSize(id)),
-                    call.getInt("nBatch", batchSize(id)), call.getInt("nUbatch", ubatchSize(id)));
+                    expectedArchitecture(id), nCtx, nBatch, nUbatch);
                 if (error != null && !error.isEmpty()) throw new IOException(error);
                 activeId = id;
                 JSObject result = new JSObject();
@@ -128,6 +138,19 @@ public class LocalModelInferencePlugin extends Plugin {
     static void runCheck(Context context, String id, File model, File projector,
             java.util.concurrent.atomic.AtomicBoolean cancelled, CheckProgress progress,
             int nCtx, int nBatch, int nUbatch) throws IOException {
+        if (!QWEN_4B_ID.equals(id) && !QWEN_2B_ID.equals(id)) {
+            throw new IOException("Test refusé : " + id + " n’est pas un profil Qwen3.5 actif.");
+        }
+        if (nCtx != contextSize(id) || nBatch != batchSize(id) || nUbatch != ubatchSize(id)) {
+            throw new IOException("Paramètres llama.cpp incohérents pour le profil " + id + ".");
+        }
+        if (!model.isFile() || !projector.isFile()) throw new IOException("Fichier modèle ou mmproj absent.");
+        File modelDirectory = new File(context.getFilesDir(), "models/" + id);
+        String expectedModelName = QWEN_4B_ID.equals(id) ? "Qwen3.5-4B-Q4_K_M.gguf" : "Qwen3.5-2B-Q4_K_M.gguf";
+        if (!model.getAbsoluteFile().equals(new File(modelDirectory, expectedModelName).getAbsoluteFile())
+                || !projector.getAbsoluteFile().equals(new File(modelDirectory, "mmproj-F16.gguf").getAbsoluteFile())) {
+            throw new IOException("Chemins modèle/mmproj incohérents avec le slot actif " + id + ".");
+        }
         if (cancelled.get()) throw new IOException("Test natif annulé.");
         activeId = null;
         NativeLlama.unload();
@@ -145,45 +168,53 @@ public class LocalModelInferencePlugin extends Plugin {
         report(progress, "Ressources disponibles : " + (memory.availMem / (1024L * 1024L)) +
             " Mio; modèle " + (model.length() / (1024L * 1024L)) + " Mio; projecteur " +
             (projector.length() / (1024L * 1024L)) + " Mio.");
-        NativeLlama.resetLoadCancellation();
-        checkCancelled(cancelled);
-        report(progress, "Chargement du modèle GGUF et de son projecteur…");
-        ensureLoaded(NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath(),
-            expectedArchitecture(id), nCtx, nBatch, nUbatch));
-        activeId = id;
         try {
-            if (isVisionModel(id)) {
-                Bitmap bitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888);
-                Canvas canvas = new Canvas(bitmap);
-                canvas.drawColor(Color.WHITE);
-                Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-                paint.setColor(Color.BLACK);
-                paint.setTextSize(64f);
-                paint.setTextAlign(Paint.Align.CENTER);
-                canvas.drawText("TEST", 112f, 132f, paint);
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)) {
-                    bitmap.recycle();
-                    throw new IOException("Création de l’image de test impossible.");
-                }
+            NativeLlama.resetLoadCancellation();
+            checkCancelled(cancelled);
+            report(progress, "Diagnostic texte : chargement du GGUF sans mmproj…");
+            ensureLoadedWithStage(NativeLlama.load(model.getAbsolutePath(), "", expectedArchitecture(id),
+                nCtx, nBatch, nUbatch), "Chargement GGUF texte", id);
+            checkCancelled(cancelled);
+            report(progress, "Diagnostic texte : génération du mot de contrôle…");
+            String textResult = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
+            ensureTestOutput(textResult, "TEST", id + " n’a pas produit la réponse de test texte attendue.");
+            NativeLlama.unload();
+
+            NativeLlama.resetLoadCancellation();
+            checkCancelled(cancelled);
+            report(progress, "Diagnostic vision : chargement du GGUF et du mmproj " +
+                projector.getName() + " (" + (projector.length() / (1024L * 1024L)) + " Mio)…");
+            ensureLoadedWithStage(NativeLlama.load(model.getAbsolutePath(), projector.getAbsolutePath(),
+                expectedArchitecture(id), nCtx, nBatch, nUbatch), "Chargement du projecteur mmproj", id);
+            activeId = id;
+            Bitmap bitmap = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            canvas.drawColor(Color.WHITE);
+            Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            paint.setColor(Color.BLACK);
+            paint.setTextSize(64f);
+            paint.setTextAlign(Paint.Align.CENTER);
+            canvas.drawText("TEST", 112f, 132f, paint);
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes)) {
                 bitmap.recycle();
-                report(progress, "Test fonctionnel : reconnaissance du mot dans l’image…");
-                String result = NativeLlama.generateVision(
-                    "Lis le mot écrit au centre de l’image. Réponds uniquement par ce mot. Image : <__media__>",
-                    bytes.toByteArray(), 16);
-                ensureTestOutput(result, "TEST", id + " n’a pas reconnu le mot de test.");
+                throw new IOException("Création de l’image de test impossible.");
             }
-            report(progress, "Test fonctionnel : génération de texte…");
-            String result = NativeLlama.generateText("Réponds uniquement par TEST.", 16);
-            ensureTestOutput(result, "TEST", id + " n’a pas produit la réponse de test attendue.");
+            bitmap.recycle();
+            checkCancelled(cancelled);
+            report(progress, "Diagnostic vision : reconnaissance du mot dans l’image…");
+            String result = NativeLlama.generateVisionDiagnostic(
+                "Lis le mot écrit au centre de l’image. Réponds uniquement par ce mot. Image : <__media__>",
+                bytes.toByteArray(), 16, message -> report(progress, message));
+            ensureTestOutput(result, "TEST", id + " n’a pas reconnu le mot de test avec le mmproj.");
         } finally {
             NativeLlama.unload();
             activeId = null;
         }
     }
 
-    private static void ensureLoaded(String error) throws IOException {
-        if (error != null && !error.isEmpty()) throw new IOException(error);
+    private static void ensureLoadedWithStage(String error, String stage, String id) throws IOException {
+        if (error != null && !error.isEmpty()) throw new IOException(stage + " pour " + id + " : " + error);
     }
 
     private static void ensureTestOutput(String result, String expected, String error) throws IOException {

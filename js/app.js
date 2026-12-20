@@ -2,7 +2,7 @@
 import * as D from './data.js';
 import * as P from './persistance.js';
 import { demarrer } from './demarrage.js';
-import { S, ACTIONS, BIND, definirRafraichir } from './etat.js';
+import { S, ACTIONS, BIND, ajouterDiagnosticIA, definirRafraichir } from './etat.js';
 import { esc, toast, messageErreur } from './ui.js';
 import { vueInventaire } from './vue-inventaire.js';
 import { vueScan, apresRenduScan } from './vue-scan.js';
@@ -10,7 +10,7 @@ import { vuePhoto, apresRenduPhoto, fermerPhoto } from './vue-photo.js';
 import { vueRecettes } from './vue-recettes.js';
 import { vueCuisine, dessinerMinuteurs, veille } from './vue-cuisine.js';
 import { vueProfil, brancherProfil, appliquerApparence, sauvegardeConseillee } from './vue-profil.js';
-import { AI_MODELS, AI_PROFILES, ARCHIVED_MODELS, checkModelsStatus, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, runSequentialCheck, cancelSequentialCheck, ecouterProgressionInstallation, profilIA, definirProfilIA } from './ia-adaptateur.js';
+import { AI_MODELS, AI_PROFILES, ARCHIVED_MODELS, checkModelsStatus, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, runSequentialCheck, cancelSequentialCheck, ecouterProgressionInstallation, profilIA, definirProfilIA, delaiTestIA, definirDelaiTestIA } from './ia-adaptateur.js';
 
 const ICONES = {
   inventaire: '<path d="M4 7l8-4 8 4v10l-8 4-8-4z"/><path d="M4 7l8 4 8-4M12 11v10"/>',
@@ -88,7 +88,7 @@ definirRafraichir(dessiner);
 function majNavigation(visible) {
   const nav = document.getElementById('onglets');
   nav.hidden = !visible;
-  nav.innerHTML = ONGLETS.map(([k, l]) => `<button class="onglet" data-act="onglet" data-k="${k}" ${S.onglet === k ? 'aria-current="page"' : ''}>
+  nav.innerHTML = ONGLETS.map(([k, l]) => `<button class="onglet" data-act="onglet" data-k="${k}" ${S.onglet === k ? 'aria-current="page"' : ''} ${S.iaInstallationEnCours ? 'disabled' : ''}>
     <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONES[k]}</svg><span>${l}</span></button>`).join('');
 }
 
@@ -129,14 +129,24 @@ function vueOnboarding(status, error = '') {
     <p class="aide">Le profil actif utilise ${esc(selectedModel.name)}. L’exécution Android actuelle est CPU-only : les mentions Tensor et Snapdragon désignent le matériel cible, pas une accélération dédiée. Le profil iPhone est informatif; aucun plugin iOS n’est présent dans cette version.</p>
     <p>${modelStatus?.ready ? '<span class="ok">Modèle prêt à être utilisé.</span>' : modelStatus?.installed ? '<span class="ok">Modèle installé; le test fonctionnel reste à effectuer.</span>' : '<strong>Aucun téléchargement ne démarre sans votre choix.</strong>'}</p>
     ${S.iaInstallationEnCours ? `<div class="progression-ia" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span><span>${esc(S.iaProgressionInstallation)} · ${S.iaTempsEcoule}s écoulées</span></div>` : `<p class="meta" aria-live="polite">${esc(S.iaProgressionInstallation)}</p>`}
-    ${S.iaInstallationEnCours ? `<button class="btn petit" data-act="onb-ia-annuler">Arrêter l’attente, garder les fichiers</button>` : ''}
+    <label class="ia-delai">Délai maximal du test natif<select id="ia-test-timeout" data-bind="ia-test-timeout">
+      ${[[90000, '90 secondes'], [180000, '3 minutes'], [300000, '5 minutes'], [600000, '10 minutes']].map(([value, label]) => `<option value="${value}" ${delaiTestIA() === value ? 'selected' : ''}>${label}</option>`).join('')}
+    </select></label>
+    ${S.iaTestNatifEnCours ? '<button class="btn petit danger" data-act="onb-ia-annuler">Annuler le test natif</button>' : ''}
+    <details class="ia-diagnostic" ${S.iaDiagnostics.length ? 'open' : ''}><summary>Journal de diagnostic (${S.iaDiagnostics.length} lignes)</summary>
+      <pre id="ia-diagnostic-log">${esc(S.iaDiagnostics.join('\n'))}</pre><button class="btn petit" data-act="ia-copier-log">Copier le log</button></details>
     <div class="actions-bas">
       <button class="btn primaire grand" data-act="onb-ia-installer-selection" ${selectedProfile.available && !modelStatus?.ready && !S.iaInstallationEnCours ? '' : 'disabled'}>${modelStatus?.installed ? 'Tester le modèle sélectionné' : 'Installer et tester le modèle sélectionné'}</button>
       ${importerModeleDisponible() && selectedProfile.available && !modelStatus?.installed ? `<button class="btn grand" data-act="onb-ia-importer" data-model="${selectedProfile.modelId}" ${S.iaInstallationEnCours ? 'disabled' : ''}>Importer ses deux fichiers GGUF</button>` : ''}
       <button class="btn grand" data-act="onb-ia-terminer" ${modelStatus?.ready && !S.iaInstallationEnCours ? '' : 'disabled'}>Continuer vers Cuisine Magique</button>
     </div>
-    <button class="btn" data-act="onb-ia-passer">Passer cette étape et configurer plus tard dans Profil</button>
+    <button class="btn" data-act="onb-ia-passer" ${S.iaInstallationEnCours ? 'disabled' : ''}>Passer cette étape et configurer plus tard dans Profil</button>
   </section>`;
+}
+
+function preparerTestIA(id) {
+  S.iaTestNatifEnCours = true;
+  S.iaProgressionInstallation = `Test natif de ${id} en cours…`;
 }
 
 ACTIONS.onglet = (el) => {
@@ -167,6 +177,7 @@ ACTIONS['onb-valider'] = async () => {
 function suivreProgressionInstallationIA() {
   if (ecouteProgressionIA) return;
   ecouteProgressionIA = ecouterProgressionInstallation((progression) => {
+    if (progression?.modelId && S.onboardingIA) ajouterDiagnosticIA(progression);
     if (progression?.phase) {
       S.iaProgressionInstallation = progression.phase;
     } else {
@@ -179,16 +190,13 @@ function suivreProgressionInstallationIA() {
 }
 
 ACTIONS['onb-ia-annuler'] = async () => {
-  operationIA += 1;
-  cancelSequentialCheck().catch((e) => console.warn('Annulation du test natif impossible :', e));
-  if (chronoInstallationIA) clearInterval(chronoInstallationIA);
-  chronoInstallationIA = null;
-  S.iaInstallationEnCours = false;
-  S.onboardingIA = false;
-  S.iaProgressionInstallation = 'Test annulé. Les fichiers téléchargés sont conservés; relancez l’application pour reprendre.';
-  toast(S.iaProgressionInstallation, 'info');
+  if (!S.iaTestNatifEnCours) return;
+  await cancelSequentialCheck();
+  S.iaProgressionInstallation = 'Annulation native demandée…';
+  ajouterDiagnosticIA({ modelId: profilIA().modelId, phase: S.iaProgressionInstallation });
   await dessiner();
 };
+BIND['ia-test-timeout'] = (el) => definirDelaiTestIA(el.value);
 ACTIONS['onb-ia-profil'] = (el) => {
   definirProfilIA(el.dataset.id);
   dessiner();
@@ -200,6 +208,8 @@ ACTIONS['onb-ia-installer-selection'] = async (el) => {
   el.disabled = true;
   const operation = ++operationIA;
   S.iaInstallationEnCours = true;
+  S.iaTestNatifEnCours = false;
+  S.iaDiagnostics = [];
   S.iaTempsEcoule = 0;
   S.iaProgressionInstallation = 'Préparation du téléchargement…';
   chronoInstallationIA = setInterval(() => {
@@ -224,17 +234,23 @@ ACTIONS['onb-ia-installer-selection'] = async (el) => {
     if (!modelStatus?.ready) {
       S.iaProgressionInstallation = `Test natif de ${model.name}…`;
       await dessiner();
+      preparerTestIA(model.id);
+      await dessiner();
       await runSequentialCheck(model.id);
+      S.iaTestNatifEnCours = false;
       if (operation !== operationIA) return;
     }
     S.iaProgressionInstallation = '';
     toast('Le modèle sélectionné est installé et testé.');
   } catch (e) {
     if (operation !== operationIA) return;
+    S.iaTestNatifEnCours = false;
+    ajouterDiagnosticIA({ modelId: model.id, phase: 'Erreur du test', errorCode: e?.code, errorMessage: messageErreur(e) });
     S.iaProgressionInstallation = `Test arrêté : ${messageErreur(e)}`;
     toast(messageErreur(e), 'erreur');
   } finally {
     if (operation !== operationIA) return;
+    S.iaTestNatifEnCours = false;
     if (chronoInstallationIA) clearInterval(chronoInstallationIA);
     chronoInstallationIA = null;
     S.iaInstallationEnCours = false;
@@ -246,6 +262,8 @@ ACTIONS['onb-ia-importer'] = async (el) => {
   const modelId = el.dataset.model ?? profilIA().modelId;
   const operation = ++operationIA;
   S.iaInstallationEnCours = true;
+  S.iaTestNatifEnCours = false;
+  S.iaDiagnostics = [];
   S.iaTempsEcoule = 0;
   S.iaProgressionInstallation = 'Sélection des fichiers GGUF…';
   chronoInstallationIA = setInterval(() => {
@@ -260,16 +278,22 @@ ACTIONS['onb-ia-importer'] = async (el) => {
     if (operation !== operationIA || result?.cancelled) return;
     S.iaProgressionInstallation = 'Test natif du modèle importé…';
     await dessiner();
+    preparerTestIA(modelId);
+    await dessiner();
     await runSequentialCheck(modelId);
+    S.iaTestNatifEnCours = false;
     if (operation !== operationIA) return;
     toast('Le modèle importé a été testé.');
   } catch (e) {
     if (operation === operationIA) {
+      S.iaTestNatifEnCours = false;
+      ajouterDiagnosticIA({ modelId, phase: 'Erreur du test', errorCode: e?.code, errorMessage: messageErreur(e) });
       S.iaProgressionInstallation = `Test arrêté : ${messageErreur(e)}`;
       toast(messageErreur(e), 'erreur');
     }
   } finally {
     if (operation !== operationIA) return;
+    S.iaTestNatifEnCours = false;
     if (chronoInstallationIA) clearInterval(chronoInstallationIA);
     chronoInstallationIA = null;
     S.iaInstallationEnCours = false;
@@ -288,10 +312,17 @@ ACTIONS['onb-ia-terminer'] = async () => {
   await dessiner();
 };
 ACTIONS['onb-ia-passer'] = async () => {
+  if (S.iaInstallationEnCours) return;
   S.onboardingIA = false;
   localStorage.setItem(CLE_IA_INSTALLATION_TERMINEE, '1');
   toast('Configuration IA reportée. Vous pourrez la reprendre dans Profil.');
   await dessiner();
+};
+
+ACTIONS['ia-copier-log'] = async () => {
+  if (!navigator.clipboard?.writeText) throw new Error('La copie du journal n’est pas disponible dans ce contexte.');
+  await navigator.clipboard.writeText(S.iaDiagnostics.join('\n'));
+  toast('Journal de diagnostic copié.');
 };
 
 BIND.inv = (el) => { S.recherche = el.value; dessiner(); };

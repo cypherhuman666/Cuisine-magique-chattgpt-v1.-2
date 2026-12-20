@@ -31,6 +31,8 @@ export const AI_MODELS = {
 };
 
 const PROFILE_ID_KEY = 'cm:ia:profil-materiel';
+const CHECK_TIMEOUT_KEY = 'cm:ia:delai-test-ms';
+const DEFAULT_CHECK_TIMEOUT_MS = 300000;
 export const AI_PROFILES = [
   { id: 'pixel-10-pro', name: 'Pixel 10 Pro', hardware: 'Google Tensor · haut de gamme', modelId: 'qwen35-4b', available: true, note: 'Exécution CPU dans cette version : aucune accélération TPU/Tensor.' },
   { id: 'samsung-snapdragon', name: 'Samsung haut de gamme', hardware: 'Snapdragon · haut de gamme', modelId: 'qwen35-4b', available: true, note: 'Exécution CPU dans cette version : aucune accélération Qualcomm.' },
@@ -78,11 +80,11 @@ function runtimeAndroid() {
     moteurNatif = {
       async load(id, params = {}) {
         const { signal: _signal, ...modelParams } = params;
-        return plugin.load({ id, ...paramsPourModele(id), ...modelParams });
+        return plugin.load({ id, ...modelParams, ...paramsPourModele(id) });
       },
       async activate(id, params = {}) {
         const { signal: _signal, ...modelParams } = params;
-        return plugin.load({ id, ...paramsPourModele(id), ...modelParams });
+        return plugin.load({ id, ...modelParams, ...paramsPourModele(id) });
       },
       async unload(id) { return plugin.unload({ id }); },
       async isActive(id) { return (await plugin.status({ id })).active; },
@@ -240,6 +242,18 @@ export function paramsPourModele(id = modeleActif()) {
   return { nCtx: model.nCtx, nBatch: model.nBatch, nUbatch: model.nUbatch };
 }
 
+export function delaiTestIA() {
+  const saved = Number(lire(CHECK_TIMEOUT_KEY));
+  return [90000, 180000, 300000, 600000].includes(saved) ? saved : DEFAULT_CHECK_TIMEOUT_MS;
+}
+
+export function definirDelaiTestIA(milliseconds) {
+  if (![90000, 180000, 300000, 600000].includes(Number(milliseconds))) {
+    throw new Error('Délai de test IA invalide.');
+  }
+  ecrire(CHECK_TIMEOUT_KEY, String(milliseconds));
+}
+
 function modelIdPour(slotOuModele) {
   if (Object.values(AI_MODELS).some((model) => model.id === slotOuModele)) return slotOuModele;
   if (ARCHIVED_MODELS.some((model) => model.id === slotOuModele)) return slotOuModele;
@@ -293,12 +307,21 @@ export async function importerModeleDepuisFichiers(slot) {
   if (!plugin?.importFromFiles) throw new Error('L’import des modèles depuis les fichiers est disponible uniquement dans l’application Android.');
   return plugin.importFromFiles({ id });
 }
-export async function runSequentialCheck(slot) {
+export async function runSequentialCheck(slot, { timeoutMs = delaiTestIA() } = {}) {
   const id = modelIdPour(slot);
   if (!modeleInfo(id)) throw new Error('Ce modèle est archivé et ne peut pas être testé.');
   const manager = gestionnaireModeles();
   if (!manager?.runSequentialCheck) throw new Error('Le test natif des modèles est disponible uniquement dans l’application Android mise à jour.');
-  return manager.runSequentialCheck({ slot: id });
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 1000) throw new Error('Délai de test IA invalide.');
+  let minuteur;
+  const verification = manager.runSequentialCheck({ slot: id });
+  const echeance = new Promise((_, rejeter) => {
+    minuteur = setTimeout(() => {
+      cancelSequentialCheck().catch((error) => console.warn('Annulation du test IA après expiration impossible :', error));
+      rejeter(new Error(`Délai maximal de ${Math.round(timeoutMs / 1000)} s dépassé pour le test de ${id}; annulation native demandée.`));
+    }, timeoutMs);
+  });
+  return Promise.race([verification, echeance]).finally(() => clearTimeout(minuteur));
 }
 export async function cancelSequentialCheck() {
   const manager = gestionnaireModeles();

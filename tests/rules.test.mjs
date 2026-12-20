@@ -196,7 +196,7 @@ test('réponse de l\'IA : texte autour du JSON, liste nue, et refus des réponse
 
 
 test('catalogue IA : profils, prérequis, modèles archivés et paramètres llama.cpp', async () => {
-  const { AI_MODELS, AI_PROFILES, ARCHIVED_MODELS, paramsPourModele } = await import('../js/ia-adaptateur.js');
+  const { AI_MODELS, AI_PROFILES, ARCHIVED_MODELS, paramsPourModele, delaiTestIA, definirDelaiTestIA } = await import('../js/ia-adaptateur.js');
   assert.deepEqual(AI_PROFILES.map(({ id }) => id), [
     'pixel-10-pro', 'samsung-snapdragon', 'android-standard', 'iphone-apple-silicon',
   ]);
@@ -211,14 +211,22 @@ test('catalogue IA : profils, prérequis, modèles archivés et paramètres llam
   assert.equal(AI_MODELS.qwen35_2b.ramMinGb, 6);
   assert.deepEqual(paramsPourModele(AI_MODELS.qwen35_4b.id), { nCtx: 2048, nBatch: 256, nUbatch: 128 });
   assert.deepEqual(paramsPourModele(AI_MODELS.qwen35_2b.id), { nCtx: 1536, nBatch: 128, nUbatch: 128 });
+  assert.equal(delaiTestIA(), 300000);
+  definirDelaiTestIA(300000);
+  assert.equal(delaiTestIA(), 300000);
+  assert.throws(() => definirDelaiTestIA(1234), /Délai de test IA invalide/);
+  definirDelaiTestIA(300000);
   assert.deepEqual(ARCHIVED_MODELS.map(({ id }) => id), ['minicpm-v-4.7-1b', 'gemma-4-e4b']);
   assert.ok(ARCHIVED_MODELS.every(({ warning }) => warning));
   const onboarding = readFileSync(fileURLToPath(new URL('../js/app.js', import.meta.url)), 'utf8');
   const settings = readFileSync(fileURLToPath(new URL('../js/vue-profil.js', import.meta.url)), 'utf8');
+  const adapter = readFileSync(fileURLToPath(new URL('../js/ia-adaptateur.js', import.meta.url)), 'utf8');
   assert.match(onboarding, /Futur \/ appareils très haute mémoire \(2027\+\)/);
   assert.match(settings, /Futur \/ appareils très haute mémoire \(2027\+\)/);
   assert.match(onboarding, /risque élevé de manque de mémoire[\s\S]*?OOM/);
   assert.match(settings, /risque de manque de mémoire[\s\S]*?OOM/);
+  assert.match(settings, /if \(!afterInstall\.installe\)[\s\S]*await testerModele\(modelId\)/);
+  assert.match(adapter, /plugin\.load\(\{ id, \.\.\.modelParams, \.\.\.paramsPourModele\(id\) \}\)/);
 });
 
 test('IA locale : un modèle multimodal unique est chargé puis libéré après analyse', async () => {
@@ -252,10 +260,13 @@ test('les modèles archivés ne peuvent pas lancer le test natif', async () => {
   const { runSequentialCheck } = await import('../js/ia-adaptateur.js');
   await assert.rejects(runSequentialCheck('gemma-4-e4b'), /archivé/);
   await assert.rejects(runSequentialCheck('minicpm-v-4.7-1b'), /archivé/);
+  const inference = readFileSync(fileURLToPath(new URL('../native/android/LocalModelInferencePlugin.java', import.meta.url)), 'utf8');
+  assert.match(inference, /Seuls les profils Qwen3\.5 actifs peuvent être chargés/);
+  assert.match(inference, /Test refusé : " \+ id \+ " n’est pas un profil Qwen3\.5 actif/);
 });
 
 test('installation native : état persistant, téléchargement des paires et suppression', async () => {
-  const { definirRuntimeLocal, configurerModele, statutModele, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, desinstallerModele, analyserInventaireLocal, SLOTS } = await import('../js/ia-adaptateur.js');
+  const { definirRuntimeLocal, configurerModele, statutModele, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, desinstallerModele, analyserInventaireLocal, runSequentialCheck, SLOTS } = await import('../js/ia-adaptateur.js');
   const appels = [];
   const appelsInference = [];
   let installe = false;
@@ -277,6 +288,14 @@ test('installation native : état persistant, téléchargement des paires et sup
     async runAnalysis({ prompt }) {
       appelsInference.push(['analysis', prompt]);
       return { text: '{"articles":[{"nom":"Lait","ingredient_connu":"lait","confiance_pm":900}]}' };
+    },
+    async runSequentialCheck({ slot }) {
+      appelsInference.push(['check', slot]);
+      return new Promise(() => {});
+    },
+    async cancelSequentialCheck() {
+      appelsInference.push(['cancel-check']);
+      return { cancelled: true };
     },
   };
   const precedent = globalThis.Capacitor;
@@ -306,6 +325,8 @@ test('installation native : état persistant, téléchargement des paires et sup
     assert.deepEqual(appelsInference.map(([action]) => action), ['load', 'vision', 'analysis', 'unload']);
     assert.equal(appels[0][1], SLOTS.analyse.id);
     assert.deepEqual(appelsInference[0][2], { nCtx: 2048, nBatch: 256, nUbatch: 128 });
+    await assert.rejects(runSequentialCheck('vision', { timeoutMs: 1000 }), /Délai maximal de 1 s dépassé/);
+    assert.deepEqual(appelsInference.slice(-2), [['check', SLOTS.vision.id], ['cancel-check']]);
   } finally {
     definirRuntimeLocal(null);
     if (precedent === undefined) delete globalThis.Capacitor;
@@ -366,8 +387,8 @@ test('préparation Android : enregistre le plugin de modèles de façon idempote
     assert.match(manager, /FileOutputStream\(partial, reprise\)/);
     assert.match(manager, /runSequentialCheck/);
     assert.match(manager, /cancelSequentialCheck/);
-    assert.match(manager, /phaseMemoire/);
-    assert.match(manager, /chargement GGUF en mémoire/);
+    assert.match(manager, /notifyCheckDiagnostic\(model,/);
+    assert.match(manager, /Vérification des fichiers et ressources/);
     assert.match(manager, /new File\(getContext\(\)\.getFilesDir\(\), "models"\)/);
     assert.match(manager, /file\.length\(\) \+ ":" \+ file\.lastModified\(\)/);
     assert.match(manager, /GGUF_HEADER_CACHE/);
@@ -393,20 +414,34 @@ test('préparation Android : enregistre le plugin de modèles de façon idempote
 
 test('test natif : valide la vision et la génération avec la configuration du profil', () => {
   const inference = readFileSync(fileURLToPath(new URL('../native/android/LocalModelInferencePlugin.java', import.meta.url)), 'utf8');
+  const manager = readFileSync(fileURLToPath(new URL('../native/android/ModelManagerPlugin.java', import.meta.url)), 'utf8');
   const checkStart = inference.indexOf('static void runCheck(');
-  const checkEnd = inference.indexOf('\n    private static void ensureLoaded', checkStart);
+  const checkEnd = inference.indexOf('\n    private static void ensureLoadedWithStage', checkStart);
   assert.ok(checkStart >= 0 && checkEnd > checkStart);
   const check = inference.slice(checkStart, checkEnd);
   assert.match(check, /NativeLlama\.load\(model\.getAbsolutePath\(\), projector\.getAbsolutePath\(\),\s*expectedArchitecture\(id\), nCtx, nBatch, nUbatch\)/);
-  const visionStart = check.indexOf('if (isVisionModel(id))');
-  const visionEnd = check.indexOf('report(progress, "Test fonctionnel : génération de texte…")', visionStart);
+  assert.match(check, /NativeLlama\.load\(model\.getAbsolutePath\(\), "", expectedArchitecture\(id\),\s*nCtx, nBatch, nUbatch\)/);
+  assert.match(check, /Diagnostic texte : chargement du GGUF sans mmproj/);
+  assert.match(check, /Diagnostic vision : chargement du GGUF et du mmproj/);
+  assert.match(check, /NativeLlama\.generateVisionDiagnostic/);
+  assert.match(check, /nCtx != contextSize\(id\) \|\| nBatch != batchSize\(id\) \|\| nUbatch != ubatchSize\(id\)/);
+  assert.match(check, /QWEN_4B_ID\.equals\(id\)[\s\S]*QWEN_2B_ID\.equals\(id\)/);
+  assert.match(manager, /new File\(status\.getString\("modelPath"\)\)/);
+  assert.match(manager, /new File\(status\.getString\("projectorPath"\)\)/);
+  assert.match(manager, /"qwen35-4b"[\s\S]*?"mmproj-F16\.gguf"/);
+  assert.match(manager, /"qwen35-2b"[\s\S]*?"mmproj-F16\.gguf"/);
+  assert.match(manager, /notifyCheckDiagnostic\(model, phase, checkedModelFile, checkedProjectorFile, null, null\)/);
+  const visionStart = check.indexOf('Bitmap bitmap =');
+  const visionEnd = check.indexOf('\n        } finally {', visionStart);
   assert.ok(visionStart >= 0 && visionEnd > visionStart);
   const visionCheck = check.slice(visionStart, visionEnd);
   assert.match(visionCheck, /canvas\.drawText\("TEST"/);
-  assert.match(visionCheck, /NativeLlama\.generateVision\([\s\S]*?bytes\.toByteArray\(\), 16\)/);
+  assert.match(visionCheck, /NativeLlama\.generateVisionDiagnostic\([\s\S]*?bytes\.toByteArray\(\), 16/);
   assert.match(visionCheck, /ensureTestOutput\(result, "TEST",/);
-  assert.doesNotMatch(visionCheck, /generateText|generateVisionDiagnostic|contains\(/);
+  assert.doesNotMatch(visionCheck, /generateText|contains\(/);
   assert.match(check, /NativeLlama\.generateText\("Réponds uniquement par TEST\.", 16\)/);
+  assert.match(inference, /Seuls les profils Qwen3\.5 actifs peuvent être chargés/);
+  assert.match(inference, /Les paramètres llama\.cpp ne correspondent pas au profil actif/);
   assert.match(inference, /result\.toUpperCase\(Locale\.ROOT\)\.contains\(expected\)/);
   const native = readFileSync(fileURLToPath(new URL('../native/android/local_ai.cpp', import.meta.url)), 'utf8');
   assert.match(native, /general\.architecture/);
@@ -420,8 +455,9 @@ test('test natif : valide la vision et la génération avec la configuration du 
   assert.ok(actionStart >= 0 && actionEnd > actionStart);
   const action = app.slice(actionStart, actionEnd);
   assert.match(action, /await runSequentialCheck\(model\.id\)/);
-  assert.match(action, /setInterval/);
-  assert.match(action, /s écoulées/);
+  assert.match(action, /S\.iaTestNatifEnCours/);
+  assert.match(app, /delaiTestIA\(\)/);
+  assert.match(app, /Copier le log/);
 });
 
 test('vidéo : extraction dépend des codecs WebView, le runtime natif ne reçoit que des images', () => {

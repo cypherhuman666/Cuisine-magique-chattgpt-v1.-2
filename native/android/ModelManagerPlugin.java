@@ -39,6 +39,7 @@ public class ModelManagerPlugin extends Plugin {
     private static final String VISION_ID = "minicpm-v-4.7-1b";
     private static final String ANALYSIS_ID = "gemma-4-e2b";
     private final AtomicReference<AtomicBoolean> activeCheckCancellation = new AtomicReference<>();
+    private final AtomicReference<String> activeCheckModelId = new AtomicReference<>();
     private static final ConcurrentHashMap<String, String> GGUF_HEADER_CACHE = new ConcurrentHashMap<>();
 
     private static final class ModelFiles {
@@ -344,31 +345,24 @@ public class ModelManagerPlugin extends Plugin {
             call.reject("Un test natif est déjà en cours.");
             return;
         }
+        activeCheckModelId.set(model.id);
         EXECUTOR.execute(() -> {
+            File modelFile = null;
+            File projectorFile = null;
             try {
                 if (cancelled.get()) throw new IOException("Test natif annulé.");
                 JSObject status = statusFor(model);
                 if (!status.getBoolean("installed", false)) throw new IOException("Importez ou installez les deux GGUF vérifiés avant le test.");
-                File modelFile = new File(status.getString("modelPath"));
-                File projectorFile = new File(status.getString("projectorPath"));
-                JSObject phaseMemoire = new JSObject();
-                phaseMemoire.put("slot", model.id);
-                phaseMemoire.put("phase", "Test natif : vérification mémoire et fichiers…");
-                notifyListeners("downloadProgress", phaseMemoire);
-                JSObject phaseChargement = new JSObject();
-                phaseChargement.put("slot", model.id);
-                phaseChargement.put("phase", "Test natif : chargement GGUF en mémoire…");
-                notifyListeners("downloadProgress", phaseChargement);
+                if (!model.id.equals(status.getString("id"))) throw new IOException("Le statut du slot natif ne correspond pas au modèle demandé.");
+                modelFile = new File(status.getString("modelPath"));
+                projectorFile = new File(status.getString("projectorPath"));
+                final File checkedModelFile = modelFile;
+                final File checkedProjectorFile = projectorFile;
+                notifyCheckDiagnostic(model, "Vérification des fichiers et ressources…", modelFile, projectorFile, null, null);
                 LocalModelInferencePlugin.runCheck(getContext(), model.id, modelFile, projectorFile, cancelled, phase -> {
-                    JSObject progress = new JSObject();
-                    progress.put("slot", model.id);
-                    progress.put("phase", phase);
-                    notifyListeners("downloadProgress", progress);
+                    notifyCheckDiagnostic(model, phase, checkedModelFile, checkedProjectorFile, null, null);
                 }, model.nCtx, model.nBatch, model.nUbatch);
-                JSObject phaseTerminee = new JSObject();
-                phaseTerminee.put("slot", model.id);
-                phaseTerminee.put("phase", "Test natif terminé : toutes les étapes sont vérifiées.");
-                notifyListeners("downloadProgress", phaseTerminee);
+                notifyCheckDiagnostic(model, "Test natif terminé : texte et mmproj vérifiés.", modelFile, projectorFile, null, null);
                 String fingerprint = fingerprint(modelFile, projectorFile);
                 getContext().getSharedPreferences("model-manager", Context.MODE_PRIVATE)
                     .edit().putString("tested:" + model.id, fingerprint).apply();
@@ -376,9 +370,12 @@ public class ModelManagerPlugin extends Plugin {
                 result.put("tested", true);
                 call.resolve(result);
             } catch (Exception e) {
+                notifyCheckDiagnostic(model, "Échec du test natif.", modelFile, projectorFile,
+                    e.getClass().getSimpleName(), e.getMessage());
                 call.reject("Test séquentiel " + model.id + " échoué : " + e.getMessage(), e);
             } finally {
                 activeCheckCancellation.compareAndSet(cancelled, null);
+                activeCheckModelId.compareAndSet(model.id, null);
             }
         });
     }
@@ -389,10 +386,33 @@ public class ModelManagerPlugin extends Plugin {
         if (cancellation != null) {
             cancellation.set(true);
             NativeLlama.cancelLoad();
+            JSObject diagnostic = new JSObject();
+            diagnostic.put("modelId", activeCheckModelId.get() == null ? "" : activeCheckModelId.get());
+            diagnostic.put("phase", "Annulation native demandée.");
+            notifyListeners("downloadProgress", diagnostic);
         }
         JSObject result = new JSObject();
         result.put("cancelled", cancellation != null);
         call.resolve(result);
+    }
+
+    private void notifyCheckDiagnostic(ModelFiles model, String phase, File modelFile, File projectorFile, String errorCode, String error) {
+        JSObject diagnostic = new JSObject();
+        diagnostic.put("slot", model.id);
+        diagnostic.put("modelId", model.id);
+        diagnostic.put("phase", phase);
+        diagnostic.put("modelPath", modelFile == null ? "" : modelFile.getAbsolutePath());
+        diagnostic.put("modelBytes", modelFile == null || !modelFile.isFile() ? 0L : modelFile.length());
+        diagnostic.put("projectorPath", projectorFile == null ? "" : projectorFile.getAbsolutePath());
+        diagnostic.put("projectorBytes", projectorFile == null || !projectorFile.isFile() ? 0L : projectorFile.length());
+        diagnostic.put("nCtx", model.nCtx);
+        diagnostic.put("nBatch", model.nBatch);
+        diagnostic.put("nUbatch", model.nUbatch);
+        if (errorCode != null) diagnostic.put("errorCode", errorCode);
+        if (error != null) {
+            diagnostic.put("errorMessage", error);
+        }
+        notifyListeners("downloadProgress", diagnostic);
     }
 
     private ModelFiles findModel(String slot) {
