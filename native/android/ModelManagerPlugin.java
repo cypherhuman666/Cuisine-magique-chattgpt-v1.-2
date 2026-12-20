@@ -27,6 +27,9 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "ModelManager")
@@ -34,7 +37,10 @@ public class ModelManagerPlugin extends Plugin {
     static final ExecutorService EXECUTOR = LocalModelInferencePlugin.EXECUTOR;
     private static final long RESERVE_BYTES = 64L * 1024L * 1024L;
     private static final String VISION_ID = "minicpm-v-4.7-1b";
-    private static final String ANALYSIS_ID = "gemma-4-e4b";
+    private static final String ANALYSIS_ID = "gemma-4-e2b";
+    private final AtomicReference<AtomicBoolean> activeCheckCancellation = new AtomicReference<>();
+    private final AtomicReference<String> activeCheckModelId = new AtomicReference<>();
+    private static final ConcurrentHashMap<String, String> GGUF_HEADER_CACHE = new ConcurrentHashMap<>();
 
     private static final class ModelFiles {
         final String id;
@@ -42,30 +48,76 @@ public class ModelManagerPlugin extends Plugin {
         final String modelUrl;
         final String projectorName;
         final String projectorUrl;
+        final long modelBytes;
+        final long projectorBytes;
+        final int minRamGb;
+        final int nCtx;
+        final int nBatch;
+        final int nUbatch;
+        final boolean downloadable;
 
         ModelFiles(String id, String modelName, String modelUrl, String projectorName, String projectorUrl) {
+            this(id, modelName, modelUrl, projectorName, projectorUrl, 0, 0, 6, 2048, 128, 128, true);
+        }
+
+        ModelFiles(String id, String modelName, String modelUrl, String projectorName, String projectorUrl,
+                long modelBytes, long projectorBytes, int minRamGb, int nCtx, int nBatch, int nUbatch,
+                boolean downloadable) {
             this.id = id;
             this.modelName = modelName;
             this.modelUrl = modelUrl;
             this.projectorName = projectorName;
             this.projectorUrl = projectorUrl;
+            this.modelBytes = modelBytes;
+            this.projectorBytes = projectorBytes;
+            this.minRamGb = minRamGb;
+            this.nCtx = nCtx;
+            this.nBatch = nBatch;
+            this.nUbatch = nUbatch;
+            this.downloadable = downloadable;
         }
     }
 
     private static final ModelFiles[] MODELS = {
         new ModelFiles(
+            "qwen35-4b",
+            "Qwen3.5-4B-Q4_K_M.gguf",
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf?download=true",
+            "mmproj-F16.gguf",
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/mmproj-F16.gguf?download=true",
+            2740937888L, 672423616L, 8, 2048, 256, 128, true
+        ),
+        new ModelFiles(
+            "qwen35-2b",
+            "Qwen3.5-2B-Q4_K_M.gguf",
+            "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf?download=true",
+            "mmproj-F16.gguf",
+            "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/mmproj-F16.gguf?download=true",
+            1280835840L, 668227264L, 6, 1536, 128, 128, true
+        ),
+        new ModelFiles(
             VISION_ID,
             "MiniCPM-V-4_7-1B-Q4_K_M.gguf",
             "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/MiniCPM-V-4_7-1B-Q4_K_M.gguf?download=true",
             "mmproj-model-f16.gguf",
-            "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true"
+            "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true",
+            0, 0, 12, 2048, 128, 128, false
         ),
         new ModelFiles(
             ANALYSIS_ID,
+            "gemma-4-E2B-it-Q4_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf?download=true",
+            "mmproj-gemma-4-E2B-it-Q8_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf?download=true",
+            0, 0, 8, 2048, 128, 128, false
+        ),
+        new ModelFiles(
+            "gemma-4-e4b",
             "gemma-4-E4B-it-Q4_0.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf?download=true",
+            "",
             "mmproj-gemma-4-E4B-it-BF16.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-BF16.gguf?download=true"
+            "",
+            0, 0, 12, 4096, 128, 128, false
         )
     };
 
@@ -73,11 +125,12 @@ public class ModelManagerPlugin extends Plugin {
     public void checkModelsStatus(PluginCall call) {
         EXECUTOR.execute(() -> {
             JSObject slots = new JSObject();
-            boolean ready = true;
+            boolean ready = false;
             for (ModelFiles model : MODELS) {
                 JSObject status = statusFor(model);
                 slots.put(model.id, status);
-                ready &= status.getBoolean("ready", false);
+                if (("qwen35-4b".equals(model.id) || "qwen35-2b".equals(model.id))
+                    && status.getBoolean("ready", false)) ready = true;
             }
             JSObject result = new JSObject();
             result.put("slots", slots);
@@ -91,6 +144,10 @@ public class ModelManagerPlugin extends Plugin {
         ModelFiles model = findModel(call.getString("slot"));
         if (model == null) {
             call.reject("Slot IA inconnu.");
+            return;
+        }
+        if (!model.downloadable) {
+            call.reject("Ce modèle expérimental est archivé et n’est pas proposé à l’installation.");
             return;
         }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -121,6 +178,10 @@ public class ModelManagerPlugin extends Plugin {
         String uriText = call.getString("uri");
         if (model == null || uriText == null || uriText.isEmpty()) {
             call.reject("Un slot et une URI de fichier sont obligatoires.");
+            return;
+        }
+        if (!model.downloadable) {
+            call.reject("Ce modèle expérimental est archivé et ne peut pas être importé.");
             return;
         }
         EXECUTOR.execute(() -> {
@@ -167,6 +228,10 @@ public class ModelManagerPlugin extends Plugin {
             call.reject("Slot, URL et taille attendue valides sont obligatoires.");
             return;
         }
+        if (!model.downloadable) {
+            call.reject("Ce modèle expérimental est archivé et n’est pas proposé au téléchargement.");
+            return;
+        }
         File destination = fileForUrl(model, source);
         if (destination == null) {
             call.reject("L’URL ne correspond pas à l’un des fichiers autorisés pour ce modèle.");
@@ -179,38 +244,48 @@ public class ModelManagerPlugin extends Plugin {
                 if (!destination.getParentFile().exists() && !destination.getParentFile().mkdirs()) {
                     throw new IOException("Création du dossier modèles impossible.");
                 }
+                long partialBytes = partial.isFile() ? partial.length() : 0L;
                 connection = (HttpURLConnection) new URL(source).openConnection();
                 connection.setInstanceFollowRedirects(true);
                 connection.setConnectTimeout(30000);
-                connection.setReadTimeout(60000);
+                connection.setReadTimeout(90000);
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 connection.setRequestProperty("User-Agent", "CuisineMagique/1.0");
+                if (partialBytes > 0) connection.setRequestProperty("Range", "bytes=" + partialBytes + "-");
                 int response = connection.getResponseCode();
+                boolean reprise = partialBytes > 0 && response == HttpURLConnection.HTTP_PARTIAL;
+                if (!reprise && partialBytes > 0 && response >= 200 && response < 300) partial.delete();
+                if (response == 416) {
+                    partial.delete();
+                    throw new IOException("Le fichier partiel est déjà complet ou obsolète. Recommencez l’installation.");
+                }
                 if (response < 200 || response >= 300) throw new IOException("Le serveur a répondu HTTP " + response + ".");
                 long contentLength = connection.getContentLengthLong();
-                long targetSize = expectedSize > 0 ? expectedSize : contentLength;
-                if (expectedSize > 0 && contentLength > 0 && expectedSize != contentLength) {
+                long targetSize = expectedSize > 0 ? expectedSize : (reprise && contentLength > 0 ? partialBytes + contentLength : contentLength);
+                if (expectedSize > 0 && !reprise && contentLength > 0 && expectedSize != contentLength) {
                     throw new IOException("La taille annoncée ne correspond pas à la taille attendue.");
                 }
                 if (targetSize > 0 && getContext().getFilesDir().getUsableSpace() < targetSize + RESERVE_BYTES) {
                     throw new IOException("Espace libre insuffisant pour télécharger " + destination.getName() + ".");
                 }
-                long received = 0;
+                long received = reprise ? partialBytes : 0L;
                 try (InputStream input = new BufferedInputStream(connection.getInputStream());
-                     FileOutputStream file = new FileOutputStream(partial);
+                     FileOutputStream file = new FileOutputStream(partial, reprise);
                      BufferedOutputStream output = new BufferedOutputStream(file)) {
                     byte[] buffer = new byte[1024 * 1024];
                     int count;
+                    long lastReport = received;
                     while ((count = input.read(buffer)) != -1) {
                         output.write(buffer, 0, count);
                         received += count;
-                        if (received % (4L * 1024L * 1024L) < buffer.length) {
+                        if (received - lastReport >= 4L * 1024L * 1024L || (targetSize > 0 && received == targetSize)) {
                             JSObject progress = new JSObject();
                             progress.put("slot", model.id);
                             progress.put("fileName", destination.getName());
                             progress.put("receivedBytes", received);
                             progress.put("totalBytes", targetSize);
                             notifyListeners("downloadProgress", progress);
+                            lastReport = received;
                         }
                     }
                     output.flush();
@@ -234,19 +309,60 @@ public class ModelManagerPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void uninstallModel(PluginCall call) {
+        ModelFiles model = findModel(call.getString("slot"));
+        if (model == null) {
+            call.reject("Modèle IA inconnu.");
+            return;
+        }
+        EXECUTOR.execute(() -> {
+            try {
+                deleteModelDirectory(modelDirectory(model));
+                invalidateInstall(model);
+                JSObject result = new JSObject();
+                result.put("id", model.id);
+                result.put("installed", false);
+                call.resolve(result);
+            } catch (Exception e) {
+                call.reject("Désinstallation impossible : " + e.getMessage(), e);
+            }
+        });
+    }
+
+    @PluginMethod
     public void runSequentialCheck(PluginCall call) {
         ModelFiles model = findModel(call.getString("slot"));
         if (model == null) {
             call.reject("Slot IA inconnu.");
             return;
         }
+        if (!model.downloadable) {
+            call.reject("Ce modèle expérimental est archivé et ne peut pas être testé dans cette version.");
+            return;
+        }
+        AtomicBoolean cancelled = new AtomicBoolean();
+        if (!activeCheckCancellation.compareAndSet(null, cancelled)) {
+            call.reject("Un test natif est déjà en cours.");
+            return;
+        }
+        activeCheckModelId.set(model.id);
         EXECUTOR.execute(() -> {
+            File modelFile = null;
+            File projectorFile = null;
             try {
+                if (cancelled.get()) throw new IOException("Test natif annulé.");
                 JSObject status = statusFor(model);
                 if (!status.getBoolean("installed", false)) throw new IOException("Importez ou installez les deux GGUF vérifiés avant le test.");
-                File modelFile = new File(status.getString("modelPath"));
-                File projectorFile = new File(status.getString("projectorPath"));
-                LocalModelInferencePlugin.runCheck(getContext(), model.id, modelFile, projectorFile);
+                if (!model.id.equals(status.getString("id"))) throw new IOException("Le statut du slot natif ne correspond pas au modèle demandé.");
+                modelFile = new File(status.getString("modelPath"));
+                projectorFile = new File(status.getString("projectorPath"));
+                final File checkedModelFile = modelFile;
+                final File checkedProjectorFile = projectorFile;
+                notifyCheckDiagnostic(model, "Vérification des fichiers et ressources…", modelFile, projectorFile, null, null);
+                LocalModelInferencePlugin.runCheck(getContext(), model.id, modelFile, projectorFile, cancelled, phase -> {
+                    notifyCheckDiagnostic(model, phase, checkedModelFile, checkedProjectorFile, null, null);
+                }, model.nCtx, model.nBatch, model.nUbatch);
+                notifyCheckDiagnostic(model, "Test natif terminé : texte et mmproj vérifiés.", modelFile, projectorFile, null, null);
                 String fingerprint = fingerprint(modelFile, projectorFile);
                 getContext().getSharedPreferences("model-manager", Context.MODE_PRIVATE)
                     .edit().putString("tested:" + model.id, fingerprint).apply();
@@ -254,9 +370,49 @@ public class ModelManagerPlugin extends Plugin {
                 result.put("tested", true);
                 call.resolve(result);
             } catch (Exception e) {
+                notifyCheckDiagnostic(model, "Échec du test natif.", modelFile, projectorFile,
+                    e.getClass().getSimpleName(), e.getMessage());
                 call.reject("Test séquentiel " + model.id + " échoué : " + e.getMessage(), e);
+            } finally {
+                activeCheckCancellation.compareAndSet(cancelled, null);
+                activeCheckModelId.compareAndSet(model.id, null);
             }
         });
+    }
+
+    @PluginMethod
+    public void cancelSequentialCheck(PluginCall call) {
+        AtomicBoolean cancellation = activeCheckCancellation.get();
+        if (cancellation != null) {
+            cancellation.set(true);
+            NativeLlama.cancelLoad();
+            JSObject diagnostic = new JSObject();
+            diagnostic.put("modelId", activeCheckModelId.get() == null ? "" : activeCheckModelId.get());
+            diagnostic.put("phase", "Annulation native demandée.");
+            notifyListeners("downloadProgress", diagnostic);
+        }
+        JSObject result = new JSObject();
+        result.put("cancelled", cancellation != null);
+        call.resolve(result);
+    }
+
+    private void notifyCheckDiagnostic(ModelFiles model, String phase, File modelFile, File projectorFile, String errorCode, String error) {
+        JSObject diagnostic = new JSObject();
+        diagnostic.put("slot", model.id);
+        diagnostic.put("modelId", model.id);
+        diagnostic.put("phase", phase);
+        diagnostic.put("modelPath", modelFile == null ? "" : modelFile.getAbsolutePath());
+        diagnostic.put("modelBytes", modelFile == null || !modelFile.isFile() ? 0L : modelFile.length());
+        diagnostic.put("projectorPath", projectorFile == null ? "" : projectorFile.getAbsolutePath());
+        diagnostic.put("projectorBytes", projectorFile == null || !projectorFile.isFile() ? 0L : projectorFile.length());
+        diagnostic.put("nCtx", model.nCtx);
+        diagnostic.put("nBatch", model.nBatch);
+        diagnostic.put("nUbatch", model.nUbatch);
+        if (errorCode != null) diagnostic.put("errorCode", errorCode);
+        if (error != null) {
+            diagnostic.put("errorMessage", error);
+        }
+        notifyListeners("downloadProgress", diagnostic);
     }
 
     private ModelFiles findModel(String slot) {
@@ -270,6 +426,35 @@ public class ModelManagerPlugin extends Plugin {
 
     private File modelsRoot() {
         return new File(getContext().getFilesDir(), "models");
+    }
+
+    private void removeLegacyGemmaE4B() throws IOException {
+        File legacyDirectory = new File(modelsRoot(), "gemma-4-e4b");
+        File legacyModel = new File(legacyDirectory, "gemma-4-E4B-it-Q4_0.gguf");
+        File legacyProjector = new File(legacyDirectory, "mmproj-gemma-4-E4B-it-BF16.gguf");
+        File manifest = new File(legacyDirectory, "manifest.json");
+        if (!manifest.isFile()) return;
+        try (FileInputStream input = new FileInputStream(manifest)) {
+            byte[] bytes = new byte[(int) Math.min(manifest.length(), 8192L)];
+            int count = input.read(bytes);
+            JSONObject saved = new JSONObject(new String(bytes, 0, Math.max(count, 0), "UTF-8"));
+            if (!"gemma-4-e4b".equals(saved.optString("id"))
+                || !legacyModel.getName().equals(saved.optString("modelName"))
+                || !legacyProjector.getName().equals(saved.optString("projectorName"))
+                || !legacyModel.isFile() || !legacyProjector.isFile()
+                || legacyModel.length() != saved.optLong("modelBytes", -1)
+                || legacyProjector.length() != saved.optLong("projectorBytes", -1)
+                || !hasGgufMagic(legacyModel) || !hasGgufMagic(legacyProjector)) return;
+        } catch (org.json.JSONException e) {
+            return;
+        }
+        if (!legacyModel.delete() || !legacyProjector.delete() || !manifest.delete()) {
+            throw new IOException("Impossible de remplacer l’ancien modèle Gemma E4B.");
+        }
+        File[] remaining = legacyDirectory.listFiles();
+        if (remaining != null && remaining.length == 0 && !legacyDirectory.delete()) {
+            throw new IOException("Impossible de nettoyer l’ancien dossier Gemma E4B.");
+        }
     }
 
     private File modelDirectory(ModelFiles model) {
@@ -306,7 +491,7 @@ public class ModelManagerPlugin extends Plugin {
                     && model.projectorName.equals(saved.optString("projectorName"))
                     && modelFile.length() == saved.optLong("modelBytes", -1)
                     && projectorFile.length() == saved.optLong("projectorBytes", -1)
-                    && hasGgufMagic(modelFile) && hasGgufMagic(projectorFile);
+                    && hasGgufMagicCached(modelFile) && hasGgufMagicCached(projectorFile);
             } catch (Exception ignored) {
                 installed = false;
             }
@@ -323,6 +508,11 @@ public class ModelManagerPlugin extends Plugin {
         result.put("projectorPath", installed ? projectorFile.getAbsolutePath() : "");
         result.put("modelBytes", installed ? modelFile.length() : 0L);
         result.put("projectorBytes", installed ? projectorFile.length() : 0L);
+        result.put("minRamGb", model.minRamGb);
+        result.put("nCtx", model.nCtx);
+        result.put("nBatch", model.nBatch);
+        result.put("nUbatch", model.nUbatch);
+        result.put("downloadable", model.downloadable);
         return result;
     }
 
@@ -350,6 +540,8 @@ public class ModelManagerPlugin extends Plugin {
     private void invalidateInstall(ModelFiles model) throws IOException {
         File manifest = new File(modelDirectory(model), "manifest.json");
         if (manifest.exists() && !manifest.delete()) throw new IOException("Impossible d’invalider l’ancien manifeste.");
+        GGUF_HEADER_CACHE.remove(new File(modelDirectory(model), model.modelName).getAbsolutePath());
+        GGUF_HEADER_CACHE.remove(new File(modelDirectory(model), model.projectorName).getAbsolutePath());
         getContext().getSharedPreferences("model-manager", Context.MODE_PRIVATE)
             .edit().remove("tested:" + model.id).apply();
     }
@@ -373,12 +565,46 @@ public class ModelManagerPlugin extends Plugin {
     }
 
     private static boolean hasGgufMagic(File file) {
-        if (!file.isFile() || file.length() <= 4) return false;
+        if (!file.isFile() || file.length() < 24) return false;
         try (FileInputStream input = new FileInputStream(file)) {
-            return input.read() == 'G' && input.read() == 'G' && input.read() == 'U' && input.read() == 'F';
+            byte[] header = new byte[8];
+            int offset = 0;
+            while (offset < header.length) {
+                int count = input.read(header, offset, header.length - offset);
+                if (count < 0) return false;
+                offset += count;
+            }
+            if (header[0] != 'G' || header[1] != 'G' || header[2] != 'U' || header[3] != 'F') return false;
+            long version = (header[4] & 0xffL) | ((header[5] & 0xffL) << 8)
+                | ((header[6] & 0xffL) << 16) | ((header[7] & 0xffL) << 24);
+            return version == 2 || version == 3;
         } catch (IOException e) {
             return false;
         }
+    }
+
+    private static boolean hasGgufMagicCached(File file) {
+        String path = file.getAbsolutePath();
+        String signature = file.length() + ":" + file.lastModified();
+        String cached = GGUF_HEADER_CACHE.get(path);
+        if (cached != null && cached.startsWith(signature + ":")) {
+            return "true".equals(cached.substring(signature.length() + 1));
+        }
+        boolean valid = hasGgufMagic(file);
+        GGUF_HEADER_CACHE.put(path, signature + ":" + valid);
+        return valid;
+    }
+
+    private static void deleteModelDirectory(File directory) throws IOException {
+        if (!directory.exists()) return;
+        File[] children = directory.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.isDirectory()) deleteModelDirectory(child);
+                else if (!child.delete()) throw new IOException("Suppression impossible : " + child.getName());
+            }
+        }
+        if (!directory.delete()) throw new IOException("Suppression impossible : " + directory.getName());
     }
 
     private static void atomicReplace(File partial, File destination) throws IOException {

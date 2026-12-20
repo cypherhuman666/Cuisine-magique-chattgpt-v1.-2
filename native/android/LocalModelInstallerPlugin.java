@@ -59,11 +59,11 @@ public class LocalModelInstallerPlugin extends Plugin {
             "https://huggingface.co/openbmb/MiniCPM-V-4.7-1B-gguf/resolve/main/mmproj-model-f16.gguf?download=true"
         ),
         new ModelFiles(
-            "gemma-4-e4b",
-            "gemma-4-E4B-it-Q4_0.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/gemma-4-E4B-it-Q4_0.gguf?download=true",
-            "mmproj-gemma-4-E4B-it-BF16.gguf",
-            "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/main/mmproj-gemma-4-E4B-it-BF16.gguf?download=true"
+            "gemma-4-e2b",
+            "gemma-4-E2B-it-Q4_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_0.gguf?download=true",
+            "mmproj-gemma-4-E2B-it-Q8_0.gguf",
+            "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/main/mmproj-gemma-4-E2B-it-Q8_0.gguf?download=true"
         )
     };
 
@@ -87,6 +87,7 @@ public class LocalModelInstallerPlugin extends Plugin {
         EXECUTOR.execute(() -> {
             File stage = modelDirectory(model.id + ".installing");
             try {
+                if (model.id.equals("gemma-4-e2b")) removeLegacyGemmaE4B();
                 JSObject existing = statusFor(model);
                 if (existing.getBoolean("installed", false)) {
                     call.resolve(existing);
@@ -159,6 +160,7 @@ public class LocalModelInstallerPlugin extends Plugin {
         EXECUTOR.execute(() -> {
             File stage = modelDirectory(model.id + ".installing");
             try {
+                if (model.id.equals("gemma-4-e2b")) removeLegacyGemmaE4B();
                 Uri modelUri = null;
                 Uri projectorUri = null;
                 for (Uri uri : uris) {
@@ -218,6 +220,29 @@ public class LocalModelInstallerPlugin extends Plugin {
 
     private File modelsRoot() {
         return new File(getContext().getFilesDir(), "models");
+    }
+
+    private void removeLegacyGemmaE4B() throws IOException {
+        File legacyDirectory = modelDirectory("gemma-4-e4b");
+        File legacyModel = new File(legacyDirectory, "gemma-4-E4B-it-Q4_0.gguf");
+        File legacyProjector = new File(legacyDirectory, "mmproj-gemma-4-E4B-it-BF16.gguf");
+        File manifest = new File(legacyDirectory, "manifest.json");
+        if (!manifest.isFile()) return;
+        try (FileInputStream input = new FileInputStream(manifest)) {
+            byte[] bytes = new byte[(int) Math.min(manifest.length(), 8192L)];
+            int count = input.read(bytes);
+            JSONObject saved = new JSONObject(new String(bytes, 0, Math.max(count, 0), "UTF-8"));
+            if (!"gemma-4-e4b".equals(saved.optString("id"))
+                || !legacyModel.getName().equals(saved.optString("modelName"))
+                || !legacyProjector.getName().equals(saved.optString("projectorName"))
+                || !legacyModel.isFile() || !legacyProjector.isFile()
+                || legacyModel.length() != saved.optLong("modelBytes", -1)
+                || legacyProjector.length() != saved.optLong("projectorBytes", -1)
+                || !hasGgufMagic(legacyModel) || !hasGgufMagic(legacyProjector)) return;
+        } catch (org.json.JSONException e) {
+            return;
+        }
+        deleteTree(legacyDirectory);
     }
 
     private File modelDirectory(String name) {
@@ -322,24 +347,33 @@ public class LocalModelInstallerPlugin extends Plugin {
         HttpURLConnection connection = null;
         File partial = new File(destination.getParentFile(), name + ".part");
         try {
+            long partialBytes = partial.isFile() ? partial.length() : 0L;
             connection = (HttpURLConnection) new URL(source).openConnection();
             connection.setInstanceFollowRedirects(true);
             connection.setConnectTimeout(30000);
-            connection.setReadTimeout(60000);
+            connection.setReadTimeout(90000);
             connection.setRequestProperty("Accept-Encoding", "identity");
             connection.setRequestProperty("User-Agent", "CuisineMagique/1.0");
+            if (partialBytes > 0) connection.setRequestProperty("Range", "bytes=" + partialBytes + "-");
             int response = connection.getResponseCode();
+            boolean reprise = partialBytes > 0 && response == HttpURLConnection.HTTP_PARTIAL;
+            if (!reprise && partialBytes > 0 && response >= 200 && response < 300) partial.delete();
+            if (response == 416) {
+                partial.delete();
+                throw new IOException("Le fichier partiel est déjà complet ou obsolète. Recommencez l’installation.");
+            }
             if (response < 200 || response >= 300) throw new IOException("Le serveur a répondu HTTP " + response + ".");
 
-            long expected = parseLength(connection.getHeaderField("Content-Length"));
+            long contentLength = parseLength(connection.getHeaderField("Content-Length"));
+            long expected = reprise && contentLength > 0 ? partialBytes + contentLength : contentLength;
             if (expected > 0 && modelsRoot().getUsableSpace() < expected + RESERVE_BYTES) {
                 throw new IOException("Espace libre insuffisant pour télécharger " + name + ".");
             }
-            long received = 0;
-            long lastReport = 0;
+            long received = reprise ? partialBytes : 0L;
+            long lastReport = received;
             byte[] buffer = new byte[1024 * 1024];
             try (InputStream input = new BufferedInputStream(connection.getInputStream());
-                 FileOutputStream file = new FileOutputStream(partial);
+                 FileOutputStream file = new FileOutputStream(partial, reprise);
                  BufferedOutputStream output = new BufferedOutputStream(file)) {
                 int count;
                 while ((count = input.read(buffer)) != -1) {
@@ -366,7 +400,6 @@ public class LocalModelInstallerPlugin extends Plugin {
             verifyGguf(destination);
         } finally {
             if (connection != null) connection.disconnect();
-            if (partial.exists()) partial.delete();
         }
     }
 

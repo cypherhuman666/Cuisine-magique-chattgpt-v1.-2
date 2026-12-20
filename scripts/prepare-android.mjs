@@ -107,12 +107,17 @@ android {
 }
 `;
   writeFileSync(gradlePath, gradle);
-} else if (!gradle.includes('LLAMA_SOURCE_DIR')) {
-  const defaultConfigCmake = /(defaultConfig\s*\{[\s\S]*?externalNativeBuild\s*\{\s*cmake\s*\{)/;
-  if (!defaultConfigCmake.test(gradle)) {
-    throw new Error(`Bloc defaultConfig.externalNativeBuild.cmake absent : ${gradlePath}`);
+} else {
+  const argumentActuel = /arguments\s+"-DLLAMA_SOURCE_DIR=[^"]+"/;
+  if (argumentActuel.test(gradle)) {
+    gradle = gradle.replace(argumentActuel, `arguments "-DLLAMA_SOURCE_DIR=${llamaRoot.replace(/\\/g, '/')}"`);
+  } else {
+    const defaultConfigCmake = /(defaultConfig\s*\{[\s\S]*?externalNativeBuild\s*\{\s*cmake\s*\{)/;
+    if (!defaultConfigCmake.test(gradle)) {
+      throw new Error(`Bloc defaultConfig.externalNativeBuild.cmake absent : ${gradlePath}`);
+    }
+    gradle = gradle.replace(defaultConfigCmake, `$1\n                ${llamaArgument}`);
   }
-  gradle = gradle.replace(defaultConfigCmake, `$1\n                ${llamaArgument}`);
   writeFileSync(gradlePath, gradle);
 }
 

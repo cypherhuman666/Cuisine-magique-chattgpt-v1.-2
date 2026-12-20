@@ -63,7 +63,13 @@ label { display: block; font-size: .92rem; font-weight: 600; color: var(--doux);
 input, select, textarea { display: block; width: 100%; min-height: 48px; margin-top: .25rem; padding: .5rem .7rem; font: inherit; color: var(--texte); background: var(--surface); border: 1px solid var(--bord); border-radius: 10px; }
 textarea { resize: vertical; }
 input[type="checkbox"] { display: inline-block; width: 1.4rem; min-height: 1.4rem; height: 1.4rem; margin: 0 .4rem 0 0; vertical-align: middle; accent-color: var(--accent); }
+input[type="radio"] { display: inline-block; flex: 0 0 1.25rem; width: 1.25rem; min-height: 1.25rem; height: 1.25rem; margin: .15rem .25rem 0 0; padding: 0; accent-color: var(--accent); }
 .case { display: flex; align-items: center; margin: 0; }
+.case strong { line-height: 1.35; }
+.ia-delai { max-width: 22rem; }
+.ia-diagnostic { margin: .75rem 0; border: 1px solid var(--bord); border-radius: var(--rayon); padding: .6rem .8rem; }
+.ia-diagnostic summary { cursor: pointer; font-weight: 600; }
+.ia-diagnostic pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: .82rem/1.45 ui-monospace, monospace; }
 fieldset { border: 1px solid var(--bord); border-radius: var(--rayon); margin: .8rem 0; padding: .2rem .8rem .6rem; }
 legend { color: var(--doux); font-weight: 600; padding: 0 .4rem; }
 .duo { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }

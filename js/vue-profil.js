@@ -2,9 +2,9 @@ import * as D from './data.js';
 import * as P from './persistance.js';
 import * as DB from './db.js';
 import { octetsSauvegarde, importer } from './demarrage.js';
-import { S, ACTIONS, render } from './etat.js';
+import { S, ACTIONS, BIND, ajouterDiagnosticIA, render } from './etat.js';
 import { esc, dialogue, options, toast, messageErreur } from './ui.js';
-import { SLOTS, modeleConfigure, configurerModele, statutModele, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, activerModele, desinstallerModele, ecouterProgressionInstallation } from './ia-adaptateur.js';
+import { AI_MODELS, AI_PROFILES, ARCHIVED_MODELS, profilIA, definirProfilIA, statutModele, installerModele, importerModeleDisponible, importerModeleDepuisFichiers, runSequentialCheck, cancelSequentialCheck, delaiTestIA, definirDelaiTestIA, desinstallerModele, ecouterProgressionInstallation } from './ia-adaptateur.js';
 
 const TAILLES = { petit: 'Normale', moyen: 'Grande', grand: 'Très grande' };
 const GRAVITES = { allergie: 'Allergie', intolerance: 'Intolérance', preference: 'Préférence (n\'est pas une allergie)' };
@@ -30,6 +30,7 @@ export function sauvegardeConseillee() {
 
 const Mo = (n) => (n == null ? 'inconnu' : (n / 1048576).toFixed(1).replace('.', ',') + ' Mo');
 let ecouteProgressionIA = null;
+let chronoModeleIA = null;
 
 export async function vueProfil() {
   const p = D.profil();
@@ -39,9 +40,13 @@ export async function vueProfil() {
   const ps = P.etatPersistance();
   const int = DB.integrite();
   const j = joursDepuisSauvegarde();
-  const slotsIA = await Promise.all(Object.entries(SLOTS).map(async ([slot, info]) => ({
-    slot, info, statut: await statutModele(slot),
+  const modelStatuses = await Promise.all(Object.values(AI_MODELS).map(async (model) => ({
+    model, statut: await statutModele(model.id),
   })));
+  const archivedStatuses = await Promise.all(ARCHIVED_MODELS.map(async (model) => ({
+    model, statut: await statutModele(model.id).catch(() => ({ installe: false })),
+  })));
+  const profile = profilIA();
   return `<section class="ecran"><div class="barre"><h1>Profil</h1></div>
     <h2>Moi et mon foyer</h2>
     <div class="carte pad"><div class="duo"><label>Pseudonyme<input id="p-pseudo" value="${esc(p.pseudonyme)}"></label>
@@ -70,17 +75,28 @@ export async function vueProfil() {
 
     <h2>Mes IA (100 % locales)</h2>
     <div class="carte pad">
-      <p class="aide">Aucune clé API, aucun envoi de photo, aucun abonnement. Dans l’application Android, les modèles GGUF sont exécutés localement par llama.cpp. Les deux slots sont chargés séquentiellement : IA 1 est déchargée avant IA 2.</p>
-      ${slotsIA.map(({ slot, info, statut: st }) => `<article class="carte pad"><strong>${esc(info.role)}</strong><p>${esc(info.nom)} · ${esc(info.taille)}</p>
-        <p class="meta">Modèle configuré : ${esc(modeleConfigure(slot))} · ${st.installe ? (st.pret ? '<span class="ok">Prêt · test natif réussi</span>' : '<span class="ok">Fichiers GGUF installés et vérifiés</span>') : '<strong>Non installé</strong>'}</p>
-        <p class="meta" data-ia-progress="${slot}" aria-live="polite"></p>
-        <label>Modèle<select data-ia-slot="${slot}">${Object.values(SLOTS).map((m) => `<option value="${esc(m.id)}" ${modeleConfigure(slot) === m.id ? 'selected' : ''}>${esc(m.nom)}</option>`).join('')}</select></label>
-        <div class="actions-lot"><button class="btn petit primaire" data-act="pro-ia-installer" data-slot="${slot}">Télécharger / Installer les deux fichiers</button>
-          ${importerModeleDisponible() ? `<button class="btn petit" data-act="pro-ia-importer" data-slot="${slot}">Importer les fichiers déjà téléchargés</button>` : ''}
-          <button class="btn petit" data-act="pro-ia-activer" data-slot="${slot}" ${st.installe && st.inferenceDisponible ? '' : 'disabled'}>Activer</button>
-          <button class="btn petit danger" data-act="pro-ia-desinstaller" data-slot="${slot}" ${st.installe ? '' : 'disabled'}>Désinstaller</button></div></article>`).join('')}
-      <button class="btn petit" data-act="pro-ia-repli">Utiliser le même modèle IA 2 pour les deux slots</button>
-      <p class="meta">Dans Android, l’installation télécharge les fichiers autorisés directement dans le stockage privé ; aucun téléchargement passif vers « Téléchargements » n’est lancé. Pour réutiliser les fichiers qui s’y trouvent, importez le modèle et son projecteur d’image avec le sélecteur système. MiniCPM-V assure la vision et l’OCR multimodale sans moteur OCR séparé. L’inférence est séquentielle et hors ligne ; la mémoire et la vitesse dépendent de l’appareil. La PWA ne peut pas accéder au moteur natif.</p>
+      <p class="aide">Aucune clé API, aucun envoi de photo, aucun abonnement. Sur Android, llama.cpp traite localement image puis analyse avec le même modèle et libère sa mémoire à la fin. Les profils Tensor/Snapdragon restent CPU-only dans cette version.</p>
+      <label>Profil matériel<select id="ia-profile-select" ${S.iaInstallationEnCours ? 'disabled' : ''}>${AI_PROFILES.map((item) => `<option value="${item.id}" ${item.id === profile.id ? 'selected' : ''} ${item.available ? '' : 'disabled'}>${esc(item.name)} · ${esc(item.hardware)}${item.available ? '' : ' (non disponible dans cet APK)'}</option>`).join('')}</select></label>
+      <p class="meta">${esc(profile.note)}</p>
+      ${modelStatuses.map(({ model, statut: st }) => `<article class="carte pad"><strong>${esc(model.name)}</strong>
+        <p>${((model.modelBytes + model.projectorBytes) / 1e9).toFixed(2)} Go disque · RAM minimale ${model.ramMinGb} Go · n_ctx ${model.nCtx} · n_batch ${model.nBatch}</p>
+        <p class="meta">${st.installe ? (st.pret ? '<span class="ok">Installé et testé</span>' : '<span class="ok">Fichiers GGUF installés; test à effectuer</span>') : '<strong>Non installé</strong>'}</p>
+        <p class="meta" data-ia-progress="${model.id}" role="status" aria-live="polite"><span class="spinner" aria-hidden="true" ${S.iaInstallationEnCours ? '' : 'hidden'}></span><span class="ia-progress-text"></span></p>
+        <div class="actions-lot"><button class="btn petit primaire" data-act="pro-ia-installer" data-model="${model.id}" ${S.iaInstallationEnCours ? 'disabled' : ''}>${st.installe ? 'Tester le modèle' : 'Installer et tester'}</button>
+          ${importerModeleDisponible() && !st.installe ? `<button class="btn petit" data-act="pro-ia-importer" data-model="${model.id}" ${S.iaInstallationEnCours ? 'disabled' : ''}>Importer les deux fichiers GGUF</button>` : ''}
+          <button class="btn petit" data-act="pro-ia-choisir" data-model="${model.id}" ${S.iaInstallationEnCours ? 'disabled' : ''}>Choisir ce modèle</button>
+          <button class="btn petit danger" data-act="pro-ia-desinstaller" data-model="${model.id}" ${st.installe && !S.iaInstallationEnCours ? '' : 'disabled'}>Désinstaller</button></div></article>`).join('')}
+      <label>Délai maximal du test natif<select id="ia-test-timeout" data-bind="ia-test-timeout" ${S.iaInstallationEnCours ? 'disabled' : ''}>
+        ${[[90000, '90 secondes'], [180000, '3 minutes'], [300000, '5 minutes'], [600000, '10 minutes']].map(([value, label]) => `<option value="${value}" ${delaiTestIA() === value ? 'selected' : ''}>${label}</option>`).join('')}
+      </select></label>
+      ${S.iaTestNatifEnCours ? '<button class="btn petit danger" data-act="pro-ia-annuler">Annuler le test natif</button>' : ''}
+      <details class="ia-diagnostic" ${S.iaDiagnostics.length ? 'open' : ''}><summary>Journal de diagnostic (${S.iaDiagnostics.length} lignes)</summary>
+        <pre id="ia-diagnostic-log">${esc(S.iaDiagnostics.join('\n'))}</pre><button class="btn petit" data-act="ia-copier-log">Copier le log</button></details>
+      <h3>Futur / appareils très haute mémoire (2027+)</h3>
+      ${archivedStatuses.map(({ model, statut: st }) => `<article class="carte pad"><strong>${esc(model.name)}</strong> · ${esc(model.disk)} · RAM ${esc(model.ram)}
+        <p class="bandeau danger" role="note">⚠️ Expérimental — risque de manque de mémoire et de fermeture de l’application (OOM). Non recommandé pour téléphone.</p>
+        ${st.installe ? `<button class="btn petit danger" data-act="pro-ia-desinstaller" data-model="${model.id}">Désinstaller les anciens fichiers</button>` : ''}</article>`).join('')}
+      <p class="meta">Les téléchargements sont enregistrés dans le stockage privé de l’application. Importez les deux fichiers GGUF ou téléchargez-les ici; seuls les modèles Qwen sont proposés à l’installation. La PWA navigateur et iOS n’ont pas encore de runtime natif llama.cpp.</p>
     </div>
 
     <h2>Apparence</h2>
@@ -98,18 +114,30 @@ export async function vueProfil() {
 export function brancherProfil() {
   if (!ecouteProgressionIA) {
     const ecoute = ecouterProgressionInstallation((p) => {
-      const slot = Object.keys(SLOTS).find((cle) => SLOTS[cle].id === (p.id ?? p.slot));
-      const cible = slot && document.querySelector(`[data-ia-progress="${slot}"]`);
+      if (p?.modelId) {
+        ajouterDiagnosticIA(p);
+        const journal = document.getElementById('ia-diagnostic-log');
+        if (journal) journal.textContent = S.iaDiagnostics.join('\n');
+      }
+      const cible = document.querySelector(`[data-ia-progress="${p.id ?? p.slot}"]`);
       if (!cible) return;
       const format = (n) => n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} Gio` : `${(n / 1048576).toFixed(0)} Mio`;
       const total = p.totalBytes > 0 ? format(p.totalBytes) : 'taille inconnue';
-      cible.textContent = `${p.fileName} : ${format(p.receivedBytes)} / ${total}`;
+      const progressText = cible.querySelector('.ia-progress-text');
+      S.iaProgressionInstallation = p.phase ? p.phase : `${p.fileName} : ${format(p.receivedBytes)} / ${total}`;
+      if (progressText) progressText.textContent = `${S.iaProgressionInstallation} · ${S.iaTempsEcoule}s écoulées`;
+      const spinner = cible.querySelector('.spinner');
+      if (spinner) spinner.hidden = false;
     });
     if (ecoute) ecouteProgressionIA = Promise.resolve(ecoute).catch((e) => {
       ecouteProgressionIA = null;
       console.warn('Écoute de progression des modèles impossible.', e);
     });
   }
+  document.getElementById('ia-profile-select')?.addEventListener('change', (e) => {
+    try { definirProfilIA(e.target.value); toast('Profil matériel IA enregistré.'); render(); }
+    catch (error) { toast(messageErreur(error), 'erreur'); }
+  });
   document.getElementById('pref-theme')?.addEventListener('change', (e) => { localStorage.setItem('cm:theme', e.target.value); appliquerApparence(); });
   document.getElementById('pref-taille')?.addEventListener('change', (e) => { localStorage.setItem('cm:taille', e.target.value); appliquerApparence(); });
   document.getElementById('fichier-import')?.addEventListener('change', async (e) => {
@@ -129,6 +157,51 @@ export function brancherProfil() {
     });
   });
 }
+
+async function executerOperationModele(modelId, operation) {
+  if (S.iaInstallationEnCours) throw new Error('Une opération de modèle est déjà en cours.');
+  S.iaInstallationEnCours = true;
+  S.iaTestNatifEnCours = false;
+  S.iaDiagnostics = [];
+  S.iaTempsEcoule = 0;
+  S.iaProgressionInstallation = 'Préparation du modèle…';
+  await render();
+  chronoModeleIA = setInterval(() => {
+    S.iaTempsEcoule += 1;
+    const target = document.querySelector(`[data-ia-progress="${modelId}"]`);
+    const text = target?.querySelector('.ia-progress-text');
+    const spinner = target?.querySelector('.spinner');
+    if (text) text.textContent = `${S.iaProgressionInstallation} · ${S.iaTempsEcoule}s écoulées`;
+    if (spinner) spinner.hidden = false;
+  }, 1000);
+  try {
+    return await operation();
+  } catch (error) {
+    S.iaTestNatifEnCours = false;
+    ajouterDiagnosticIA({ modelId, phase: 'Erreur de l’opération', errorCode: error?.code, errorMessage: messageErreur(error) });
+    throw error;
+  } finally {
+    if (chronoModeleIA) clearInterval(chronoModeleIA);
+    chronoModeleIA = null;
+    S.iaInstallationEnCours = false;
+    S.iaTestNatifEnCours = false;
+    S.iaProgressionInstallation = '';
+    await render();
+  }
+}
+
+async function testerModele(modelId) {
+  S.iaTestNatifEnCours = true;
+  S.iaProgressionInstallation = `Test natif de ${modelId}…`;
+  await render();
+  try {
+    return await runSequentialCheck(modelId);
+  } finally {
+    S.iaTestNatifEnCours = false;
+  }
+}
+
+BIND['ia-test-timeout'] = (el) => definirDelaiTestIA(el.value);
 
 ACTIONS['pro-renommer'] = () => {
   try {
@@ -171,32 +244,55 @@ ACTIONS['pro-exporter'] = async () => {
 // Gestion des modèles locaux : aucun appel réseau dans la PWA.
 document.addEventListener('change', (e) => {
   const el = e.target.closest('[data-ia-slot]');
-  if (!el) return;
-  try { configurerModele(el.dataset.iaSlot, el.value); toast('Modèle du slot enregistré.'); }
-  catch (err) { toast(messageErreur(err), 'erreur'); }
+  if (el) toast('La configuration IA se modifie depuis le catalogue de modèles ci-dessus.', 'info');
 });
 ACTIONS['pro-ia-installer'] = async (el) => {
   el.disabled = true;
   try {
-    await installerModele(el.dataset.slot);
-    toast('Les deux fichiers GGUF sont installés et vérifiés.');
-    render();
+    const modelId = el.dataset.model;
+    await executerOperationModele(modelId, async () => {
+      const state = await statutModele(modelId);
+      if (!state.installe) await installerModele(modelId);
+      const afterInstall = await statutModele(modelId);
+      if (!afterInstall.installe) throw new Error('Les deux fichiers GGUF ne sont pas installés pour ce profil.');
+      await testerModele(modelId);
+      toast('Le modèle est installé et testé.');
+    });
   } finally { el.disabled = false; }
 };
 ACTIONS['pro-ia-importer'] = async (el) => {
   el.disabled = true;
   try {
-    const resultat = await importerModeleDepuisFichiers(el.dataset.slot);
-    if (resultat?.cancelled) return;
-    toast('Les deux fichiers GGUF ont été importés et vérifiés.');
-    render();
+    const modelId = el.dataset.model;
+    await executerOperationModele(modelId, async () => {
+      const resultat = await importerModeleDepuisFichiers(modelId);
+      if (resultat?.cancelled) return;
+      await testerModele(modelId);
+      toast('Le modèle importé a été testé.');
+    });
   } finally { el.disabled = false; }
 };
-ACTIONS['pro-ia-activer'] = async (el) => { await activerModele(el.dataset.slot); toast('Modèle activé.'); render(); };
+ACTIONS['pro-ia-annuler'] = async () => {
+  if (!S.iaTestNatifEnCours) return;
+  await cancelSequentialCheck();
+  ajouterDiagnosticIA({ modelId: profilIA().modelId, phase: 'Annulation native demandée.' });
+  const journal = document.getElementById('ia-diagnostic-log');
+  if (journal) journal.textContent = S.iaDiagnostics.join('\n');
+};
+ACTIONS['pro-ia-choisir'] = (el) => {
+  if (S.iaInstallationEnCours) throw new Error('Une opération de modèle est déjà en cours.');
+  const model = Object.values(AI_MODELS).find((candidate) => candidate.id === el.dataset.model);
+  const profile = AI_PROFILES.find((candidate) => candidate.available && candidate.modelId === model?.id);
+  if (!profile) throw new Error('Aucun profil Android disponible pour ce modèle.');
+  definirProfilIA(profile.id);
+  toast(`Profil ${profile.name} sélectionné. La mémoire sera chargée uniquement lors d’une analyse.`);
+  render();
+};
 ACTIONS['pro-ia-desinstaller'] = async (el) => {
+  if (S.iaInstallationEnCours) throw new Error('Une opération de modèle est déjà en cours.');
   el.disabled = true;
   try {
-    await desinstallerModele(el.dataset.slot);
+    await desinstallerModele(el.dataset.model);
     toast('Modèle désinstallé.');
   } finally {
     render();
@@ -213,5 +309,3 @@ ACTIONS['pro-installer'] = async () => {
   const ev = S.installation; if (!ev) return;
   ev.prompt(); await ev.userChoice; S.installation = null; render();
 };
-
-ACTIONS['pro-ia-repli'] = () => { configurerModele('vision', modeleConfigure('analyse')); toast('Mode repli : le même modèle est configuré sur les deux slots.'); render(); };
